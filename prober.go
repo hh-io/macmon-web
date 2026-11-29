@@ -343,13 +343,16 @@ type physLink struct {
 	dns   string
 }
 
-// findPhysLink 从路由表里找第一条非 utun 的 interface-scoped default 路由。
+// findPhysLink 从路由表里找非 utun 的 interface-scoped default 路由，多条时按系统网卡排名挑。
 // 开着 TUN 代理时系统主接口（PrimaryInterface）就是 utun，不能用；物理网卡的 scoped 路由仍在。
+// 路由表里的先后跟优先级无关：有线和 Wi-Fi 同时在线时，新连上的 Wi-Fi 可能排在前面。
 func findPhysLink(ctx context.Context) (*physLink, error) {
 	out, err := exec.CommandContext(ctx, "netstat", "-rn", "-f", "inet").Output()
 	if err != nil {
 		return nil, fmt.Errorf("netstat: %w", err)
 	}
+	var names []string
+	gws := map[string]netip.Addr{}
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 4 || f[0] != "default" || strings.HasPrefix(f[3], "utun") {
@@ -359,13 +362,47 @@ func findPhysLink(ctx context.Context) (*physLink, error) {
 		if err != nil || !gw.Is4() {
 			continue
 		}
-		iface, err := net.InterfaceByName(f[3])
-		if err != nil {
-			return nil, err
+		if _, ok := gws[f[3]]; !ok {
+			names = append(names, f[3])
+			gws[f[3]] = gw
 		}
-		return &physLink{name: iface.Name, index: iface.Index, dns: physDNS(ctx, iface.Name, gw)}, nil
 	}
-	return nil, errors.New("no non-tunnel default route")
+	if len(names) == 0 {
+		return nil, errors.New("no non-tunnel default route")
+	}
+	if len(names) > 1 {
+		rank := ifaceRank(ctx)
+		pos := func(n string) int {
+			if i := slices.Index(rank, n); i >= 0 {
+				return i
+			}
+			return len(rank)
+		}
+		slices.SortStableFunc(names, func(a, b string) int { return cmp.Compare(pos(a), pos(b)) })
+	}
+	iface, err := net.InterfaceByName(names[0])
+	if err != nil {
+		return nil, err
+	}
+	return &physLink{name: iface.Name, index: iface.Index, dns: physDNS(ctx, iface.Name, gws[names[0]])}, nil
+}
+
+// ifaceRank 取系统给网卡的排名（scutil --nwi 的 "Network interfaces:" 行），
+// 它遵循「系统设置 → 网络 → 服务顺序」，这样有线排在 Wi-Fi 前面时探测就走有线。
+// 拿不到排名只记日志，调用方退回路由表顺序。
+func ifaceRank(ctx context.Context) []string {
+	out, err := exec.CommandContext(ctx, "scutil", "--nwi").Output()
+	if err != nil {
+		slog.Debug("scutil --nwi failed", "err", err)
+		return nil
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Network interfaces:"); ok {
+			return strings.Fields(rest)
+		}
+	}
+	slog.Debug("scutil --nwi: no interface ranking")
+	return nil
 }
 
 // physDNS 取该网卡 DHCP 下发的 DNS，没有（手动配置 IP 等）就退回网关。
