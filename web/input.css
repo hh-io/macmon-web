@@ -147,21 +147,22 @@
     transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
   }
   /* 底色由模板按占用内联（coreHeat）；不加 background-color 过渡：每秒都在变，过渡会让所有格子逐帧重绘 */
+  /* 左右内边距和 app.js 的 CORE_CELL_MIN_PX 对应：改这里要重算最小格宽 */
   .core-cell {
     border: 1px solid var(--line);
     border-radius: 0.75rem;
-    padding: 0.5rem 0.5rem 0.4375rem;
+    padding: 0.5rem 0.375rem 0.4375rem;
   }
   .core-cell.is-compact {
     border-radius: 0.625rem;
-    padding: 0.375rem 0.4375rem;
+    padding: 0.375rem 0.375rem;
   }
-  /* 与 coreHeat 的取值范围一致：3% 到 38% */
+  /* 与 coreHeat 的取值范围一致：3% 到 38%。用中性色：各簇格子的底色是各自的簇色，图例只表达深浅 */
   .core-heat-legend {
     width: 3.5rem;
     height: 0.5rem;
     border-radius: 3px;
-    background: linear-gradient(90deg, color-mix(in oklab, var(--cpu) 3%, transparent), color-mix(in oklab, var(--cpu) 38%, transparent));
+    background: linear-gradient(90deg, color-mix(in oklab, var(--fg) 3%, transparent), color-mix(in oklab, var(--fg) 38%, transparent));
   }
   .tool-btn {
     display: grid;

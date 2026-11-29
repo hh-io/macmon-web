@@ -271,18 +271,18 @@ const coreKey = (tier, core) => `${tier.label}-${core.die_id ?? 0}-${core.core_i
 // 每簇汇总利用率的历史与单核共用一个 Map，key 加前缀和单核区分。
 const tierKey = (tier) => `tier-${tier.label}`;
 
-// 单核格子的最小宽度：完整模式要放下名字、百分比和曲线；紧凑模式只有数字和频率条，可以更窄。
-const CORE_CELL_MIN_PX = 64;
-const CORE_CELL_COMPACT_PX = 56;
+// 单核格子的最小宽度，由格子第一行「P10 100%」决定（10px 编号 + 14px 收紧字距的百分比 + 左右 6px 内边距和边框），
+// 紧凑模式同样有这一行，所以共用一个值。67 正好让 1280 宽页面上 3 列的 CPU 卡一行放下 12 格（M4 Max 的 P 簇）。
+const CORE_CELL_MIN_PX = 67;
 // 与模板里格子的 gap-1.5、簇之间的 gap-x-5、行首 die 标签的 w-6 + gap-1.5 对应。
 const CORE_GAP_PX = 6;
 const CORE_TIER_GAP_PX = 20;
 const CORE_DIE_LABEL_PX = 30;
-// 簇标题（名字、核数、当前 / 最高频率、占用）在一行内放下所需的宽度。
-const CORE_TIER_HEAD_PX = 340;
+// 簇标题带「/ 最高频率」时在一行内放下所需的宽度（英文的簇名更长）；更窄时省掉这一段，再不够就截断簇名。
+const CORE_TIER_HEAD_PX = { zh: 300, en: 390 };
 // CPU 卡片内容宽度低于这个值（手机）时切到紧凑模式：每个核都画曲线会让卡片很高。
 const CORE_COMPACT_BELOW_PX = 480;
-// 核心总数超过它（目前只有 Ultra）时 CPU 卡独占一行并切紧凑：32 条单核曲线会让卡片高到六七百像素。
+// 核心总数超过它时 CPU 卡独占一行并切紧凑：32 条单核曲线会让卡片高到六七百像素。多 die（Ultra）不论核数都这样处理，见 manyCores。
 const CORE_MANY = 20;
 
 function pushCorePoint(key, v, paths) {
@@ -837,7 +837,9 @@ function drawBand(si) {
     const s = lat.series[si];
     if (lat.trendHalf < 1 || !s) return;
     const { ctx, bbox } = u;
-    const w = LAT_BAND_PX * devicePixelRatio;
+    // 点稀时（刚开始平滑，每像素零点几个点）固定 4 px 一桶会凑不够 3 个点，色带碎成一截一截；桶宽放大到平均每桶约 5 个点。
+    const perPx = lat.t.length / (bbox.width / devicePixelRatio);
+    const w = Math.max(LAT_BAND_PX, 5 / perPx) * devicePixelRatio;
     const segs = [];
     let seg = [];
     let col = null;
@@ -1676,8 +1678,14 @@ document.addEventListener("alpine:init", () => {
         return (this.m?.cpu_tiers ?? []).reduce((n, t) => n + t.cores.length, 0);
       },
 
+      // 多 die（Ultra）或核心很多时 CPU 卡片切紧凑并独占一行，功耗卡片也随之占满下一行。
+      // M1 Ultra 只有 20 核，但同样是两个 die 拼成，按 Ultra 处理。
+      get manyCores() {
+        return this.multiDie || this.coreCount > CORE_MANY;
+      },
+
       get coreCompact() {
-        return this.coreCount > CORE_MANY || (this.coreGridW > 0 && this.coreGridW < CORE_COMPACT_BELOW_PX);
+        return this.manyCores || (this.coreGridW > 0 && this.coreGridW < CORE_COMPACT_BELOW_PX);
       },
 
       // 多 die 时格子里只写簇内编号，die 由行首的 D0 / D1 标出；悬停提示里仍带完整名字。
@@ -1698,23 +1706,16 @@ document.addEventListener("alpine:init", () => {
       },
 
       // CPU 卡按实际的簇数、核数、die 和卡片宽度排版，不看芯片型号：
-      // 1. 所有簇按最小格宽能放进一行时并排，按核心数分宽，格子均分整行（M4 的 6E + 4P）；
-      // 2. 放不下就统一格宽、簇像文字一样换行，一簇超过一行才在簇内均分成几行（12 核排 6+6，不排 8+4）；
-      // 3. 多 die 时每个 die 起新行，行首标 D0 / D1；
-      // 4. 超过 CORE_MANY 核切紧凑（见 coreCompact），卡片独占一行（见 manyCores）。
+      // 1. 每簇按 die 分行，一个 die 一行放不下时在 die 内均分成几行（12 核放不下时排 6+6，不排 8+4），多 die 时行首标 D0 / D1；
+      // 2. 按最小格宽把各簇像文字一样排成若干行，再把统一格宽放大到让最满的那一行刚好铺满：
+      //    全部放得下一行时就是并排均分（M4 的 6E + 4P），放不下时各行格宽仍一致、列对齐，宽屏上的 Ultra 也不会右边空一大片；
+      // 3. 多 die 或核心很多时切紧凑（见 coreCompact / manyCores）。
       get coreLayout() {
         const tiers = this.m?.cpu_tiers ?? [];
         const W = this.coreGridW;
-        const minW = this.coreCompact ? CORE_CELL_COMPACT_PX : CORE_CELL_MIN_PX;
         const labelW = this.multiDie ? CORE_DIE_LABEL_PX : 0;
-        const oneLine =
-          W <= 0 ||
-          (!this.multiDie && tiers.reduce((s, t) => s + t.cores.length * (minW + CORE_GAP_PX) - CORE_GAP_PX, 0) + (tiers.length - 1) * CORE_TIER_GAP_PX <= W);
-        const cap = Math.max(1, Math.floor((W - labelW + CORE_GAP_PX) / (minW + CORE_GAP_PX)));
-        const cellW = (W - labelW - (cap - 1) * CORE_GAP_PX) / cap;
-        // 窄卡片（手机）上每簇反正各占一行，统一格宽只会在右边留空；紧凑格子没有曲线，拉宽不会变形，这时让每簇铺满整行。
-        const fill = !oneLine && this.coreCompact && !this.manyCores;
-        return tiers.map((tier, ti) => {
+        const cap = Math.max(1, Math.floor((W - labelW + CORE_GAP_PX) / (CORE_CELL_MIN_PX + CORE_GAP_PX)));
+        const groups = tiers.map((tier, ti) => {
           const dies = new Map();
           for (const c of tier.cores) {
             const d = c.die_id ?? 0;
@@ -1723,30 +1724,46 @@ document.addEventListener("alpine:init", () => {
           }
           const rows = [];
           for (const [die, cores] of [...dies].sort((a, b) => a[0] - b[0])) {
-            const per = oneLine ? cores.length : Math.ceil(cores.length / Math.ceil(cores.length / cap));
+            const per = Math.ceil(cores.length / Math.ceil(cores.length / cap));
             for (let i = 0; i < cores.length; i += per) {
               rows.push({ key: `${die}-${i}`, label: i === 0 ? `D${die}` : "", cores: cores.slice(i, i + per) });
             }
           }
-          const cols = Math.max(1, ...rows.map((r) => r.cores.length));
-          const width = oneLine
-            ? ((W - (tiers.length - 1) * CORE_TIER_GAP_PX) * tier.cores.length) / Math.max(1, this.coreCount)
-            : labelW + cols * cellW + (cols - 1) * CORE_GAP_PX;
+          // 颜色在这里算好：模板里写 coreLayout.length 会让这个 getter 每帧多跑一遍。
+          return { tier, ti, rows, cols: Math.max(1, ...rows.map((r) => r.cores.length)), color: this.tierColor(ti, tiers.length) };
+        });
+        const lines = [];
+        let used = 0;
+        for (const g of groups) {
+          const w = labelW + g.cols * CORE_CELL_MIN_PX + (g.cols - 1) * CORE_GAP_PX;
+          if (lines.length && used + CORE_TIER_GAP_PX + w <= W) {
+            lines.at(-1).push(g);
+            used += CORE_TIER_GAP_PX + w;
+          } else {
+            lines.push([g]);
+            used = w;
+          }
+        }
+        let cellW = Infinity;
+        for (const line of lines) {
+          const fixed = line.reduce((s, g) => s + labelW + (g.cols - 1) * CORE_GAP_PX, 0) + (line.length - 1) * CORE_TIER_GAP_PX;
+          cellW = Math.min(cellW, (W - fixed) / line.reduce((s, g) => s + g.cols, 0));
+        }
+        // 舍掉小数尾巴：各格宽度加起来不能因为舍入多出零点几像素，把最后一簇挤到下一行。
+        cellW = Math.floor(cellW * 100) / 100;
+        // 窄卡片（手机）上每簇各占一行，统一格宽会让核少的簇右边空一截；紧凑格子没有曲线，拉宽不会变形，这时让每簇铺满整行。
+        // 宽度还没量到（W 为 0）时也先铺满，量到后再按格宽排。
+        const sized = W > 0 && !(this.coreCompact && !this.manyCores && lines.length > 1);
+        const headMin = CORE_TIER_HEAD_PX[this.lang] ?? CORE_TIER_HEAD_PX.en;
+        return groups.map((g) => {
+          const width = sized ? labelW + g.cols * cellW + (g.cols - 1) * CORE_GAP_PX : W;
           return {
-            tier,
-            ti,
-            rows,
-            // 窄的簇标题放不下「/ 最高频率」，会折成两行，同一行里各簇的格子就上下错开了。
-            showMax: W <= 0 || fill || width >= CORE_TIER_HEAD_PX,
-            box: oneLine ? `flex: ${tier.cores.length} 1 0` : fill ? "flex: 1 1 100%" : `flex: none; width: ${width}px`,
-            grid: `grid-template-columns: repeat(${cols}, ${oneLine || fill ? "minmax(0, 1fr)" : `${cellW}px`})`,
+            ...g,
+            showMax: W <= 0 || width >= headMin,
+            box: sized ? `flex: none; width: ${width}px` : "flex: 1 1 100%",
+            grid: `grid-template-columns: repeat(${g.cols}, ${sized ? `${cellW}px` : "minmax(0, 1fr)"})`,
           };
         });
-      },
-
-      // 核心多（Ultra）时 CPU 卡片切紧凑并独占一行，功耗卡片也随之占满下一行。
-      get manyCores() {
-        return this.coreCount > CORE_MANY;
       },
 
       maxFreq(label) {

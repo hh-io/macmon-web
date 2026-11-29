@@ -131,14 +131,15 @@
           <!-- 排版规则见 app.js 的 coreLayout：能放一行就并排，否则统一格宽按簇换行 -->
           <div class="mt-4 flex flex-1 flex-wrap content-stretch gap-x-5 gap-y-4">
             <template x-for="g in coreLayout" :key="g.ti">
-              <div class="flex min-w-0 flex-col" :style="`--c: var(--${tierColor(g.ti, coreLayout.length)}); ${g.box}`">
-                <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
-                  <span class="flex items-center gap-2 font-medium whitespace-nowrap">
-                    <i class="h-2.5 w-2.5 rounded-[3px] bg-(--c)"></i>
-                    <span class="text-(--c)" x-text="tierName(g.tier.label)"></span>
-                    <span class="text-muted" x-text="t('nCores', g.tier.cores.length)"></span>
+              <div class="flex min-w-0 flex-col" :style="`--c: var(--${g.color}); ${g.box}`">
+                <!-- 标题不折行：同一行里各簇的格子要上下对齐；放不下时先省掉最高频率（showMax），再截断簇名 -->
+                <div class="mb-2.5 flex items-baseline justify-between gap-x-3 text-sm">
+                  <span class="flex min-w-0 items-center gap-2 font-medium whitespace-nowrap">
+                    <i class="h-2.5 w-2.5 shrink-0 rounded-[3px] bg-(--c)"></i>
+                    <span class="truncate text-(--c)" x-text="tierName(g.tier.label)"></span>
+                    <span class="shrink-0 text-muted" x-text="t('nCores', g.tier.cores.length)"></span>
                   </span>
-                  <span class="num whitespace-nowrap text-muted">
+                  <span class="num shrink-0 whitespace-nowrap text-muted">
                     <span x-num.int="g.tier.freq_mhz"></span><span class="text-faint" x-text="g.showMax ? ` / ${maxFreq(g.tier.label) || '—'} MHz` : ' MHz'"></span> ·
                     <span class="text-fg" x-num.pct="g.tier.active_ratio"></span>%
                   </span>
@@ -156,8 +157,8 @@
                         <template x-for="core in row.cores" :key="coreKey(g.tier, core)">
                           <div class="core-cell flex flex-col" :class="coreCompact && 'is-compact'" :style="`background: ${coreHeat(core.active_ratio)}`" :title="coreTitle(g.tier, core)">
                             <div class="flex items-baseline justify-between gap-1">
-                              <span class="num text-[10px] font-medium text-muted" x-text="coreName(g.tier, core)"></span>
-                              <span class="num text-sm font-semibold"><span x-num.pct="core.active_ratio"></span><span class="text-[10px] font-normal text-muted">%</span></span>
+                              <span class="num min-w-0 truncate text-[10px] font-medium text-muted" x-text="coreName(g.tier, core)"></span>
+                              <span class="num shrink-0 text-sm font-semibold tracking-tight"><span x-num.pct="core.active_ratio"></span><span class="text-[10px] font-normal text-muted">%</span></span>
                             </div>
                             <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mt-1.5 min-h-12 w-full flex-1 overflow-visible text-(--c)" x-show="!coreCompact">
                               <path :d="corePaths[coreKey(g.tier, core)]?.area" fill="currentColor" opacity="0.18" />
