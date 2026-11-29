@@ -39,9 +39,9 @@ curl -s 127.0.0.1:8000/api/json | jq   # 看一帧原始数据，确认字段名
   - 新一轮启动时清空 `latest` / `lastErr`，不把过期数据推给新客户端。
   - Scanner 出错时要先 Kill 子进程再 Wait，否则 macmon 阻塞在写满的管道上。
 - 延迟探测的 direct 模式必须绑定物理网卡（`IP_BOUND_IF`）并用该网卡的 DNS 解析：TUN 代理会在本地完成所有 TCP 握手（任何地址都约 1ms），系统 DNS 在 fake-ip 模式下返回 198.18.x.x。验证探测结果时拿一个不可路由地址（如 `10.255.255.1:9`）当对照，它必须全部丢包。另外 Claude Code 沙箱里的网络也被代理接管，测延迟要在沙箱外跑。
-- 延迟数据不进 Alpine 响应式（`lat` 在模块作用域），模板里用 `latVer` 计数触发重算；不要把延迟图放进 `charts` 数组，否则每帧 macmon 数据都会 setData 一遍上万个点。
-- 延迟图的点可能是聚合过的：每点的探测次数看 `n[i]`、点距看 `lat.step`，不要用 `lat.count` / `lat.interval` 代替；拖选放大（`attachLatBrush`）直接改 DOM，不经过 Alpine。
-- 延迟曲线画的是前端滑动中位数 `s.trend`（窗口按像素密度定，`latData(width)` 计算，宽度变化要重算），原始 `s.p50` 由 `drawRawLines` 画成淡线；悬停气泡和统计用原始值，光标圆点由 `placeRawPoints` 覆盖到原始值位置，y 轴范围也按原始值（`s.lo` / `s.hi`）算，免得尖峰被裁掉。
+- 延迟数据不进 Alpine 响应式（`lat` 在模块作用域），模板里用 `latVer` 计数触发重算；延迟图在单独的 `latCharts` 里（每个目标一张、`cursor.sync` 同步光标），不要放进 `charts` 数组，否则每帧 macmon 数据都会 setData 一遍上万个点。目标增减时要等 Alpine 渲染出新的 `[data-lat-chart]` 容器（`$nextTick`）再 `rebuildLatChart`。
+- 延迟图的点可能是聚合过的：每点的探测次数看 `n[i]`、点距看 `lat.step`，不要用 `lat.count` / `lat.interval` 代替；拖选放大（`attachLatBrush`）直接改 DOM，不经过 Alpine，选区画在外层 `latBox` 上、纵向覆盖所有行。x 轴刻度不在 uPlot 里画，由 `latAxisTicks` 在最后一行下方用 DOM 给出，状态条和刻度左边让出 `LAT_Y_AXIS_W`、图表右边距为 0，才能和绘图区对齐。
+- 延迟曲线画的是前端滑动中位数 `s.trend`（窗口按像素密度定，`latData(width)` 计算，宽度变化要重算），原始 `s.p50` 由 `drawRawLines` 画成淡线；悬停时各行数字显示原始值（没有气泡），光标圆点由 `placeRawPoint` 覆盖到原始值位置，每行 y 轴范围也按该行原始值（`s.lo` / `s.hi`）算，免得尖峰被裁掉。
 - GPU 开销：rAF 和 CSS 过渡跟随显示器刷新率（165Hz 屏上 Safari 也约 160 帧/秒），每秒一帧数据会让所有过渡逐帧重绘。动画尽量只动 `transform` / `opacity`（进度条用 translateX/scaleX，不要过渡 `width`）；JS 逐帧改 DOM 要限帧（见 `NUM_FRAME_MS`）；卡片不要加 `backdrop-filter`，否则每次重绘都要重算模糊。验证时用 macmon 的 `gpu_power` 在页面可见、其他 app 关闭的情况下交替对比。
 - 更新正在跑的 LaunchAgent：`make build && launchctl kickstart -k gui/$(id -u)/local.macmon-web`。不要随手重跑 `make install-agent`：它按 Makefile 的 `ADDR` / `PROBE` 重写 plist，不带上原参数就会把已装的监听地址和探测目标冲掉（现有参数用 `plutil -extract ProgramArguments json -o - ~/Library/LaunchAgents/local.macmon-web.plist` 查）。二进制一变，kickstart 后头一次启动会被 AMFI 拒掉（`launchctl print` 里是 `OS_REASON_CODESIGNING | Launch Constraint Violation`）：后台任务管理给这个 agent 记的启动约束还对着旧二进制，约 10 秒后 `backgroundtaskmanagementd` 让旧登记失效，launchd 自动重新拉起，所以等 15 秒左右再看 8000 端口，别急着当成故障去删文件或重装。
 - 找不到 macmon 时服务不退出，错误经 SSE `status` 事件推到页面。

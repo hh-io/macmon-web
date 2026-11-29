@@ -209,39 +209,12 @@
     outline: 2px solid var(--cpu);
     outline-offset: 1px;
   }
-  .lat-tile {
-    min-width: 0;
-    text-align: left;
-    border: 1px solid var(--line);
-    background: color-mix(in oklab, var(--surface-hi), transparent 40%);
-    border-radius: 1rem;
-    padding: 0.875rem 1rem 0.875rem;
-    transition: opacity 0.25s, border-color 0.25s, box-shadow 0.25s, background-color 0.25s;
-  }
-  /* 悬停时边框和光晕染上曲线颜色，和图表里被高亮的那条线对应 */
-  .lat-tile:hover {
-    border-color: color-mix(in oklab, var(--c), transparent 55%);
-    background: color-mix(in oklab, var(--c), transparent 94%);
-    box-shadow: 0 0 24px -10px var(--c);
-  }
-  .lat-tile:focus-visible {
-    outline: 2px solid var(--cpu);
-    outline-offset: 2px;
-  }
-  .lat-tile.is-off {
-    opacity: 0.45;
-  }
   .lat-swatch {
     width: 0.875rem;
     height: 0.1875rem;
     border-radius: 999px;
     background: var(--c);
     flex-shrink: 0;
-  }
-  /* 隐藏的曲线：色块变空心，提示点击可恢复 */
-  .lat-tile.is-off .lat-swatch {
-    background: transparent;
-    box-shadow: inset 0 0 0 1px var(--c);
   }
   .lat-pill {
     display: inline-flex;
@@ -269,7 +242,7 @@
   .lat-strip {
     display: flex;
     gap: 2px;
-    height: 1.125rem;
+    height: 0.5rem;
   }
   .lat-strip > span {
     flex: 1;
@@ -284,21 +257,8 @@
   }
   .lat-strip > span.is-on {
     opacity: 1 !important;
-    transform: scaleY(1.25);
+    transform: scaleY(1.5);
     box-shadow: 0 0 0 1px var(--fg);
-  }
-  .lat-tip {
-    position: absolute;
-    z-index: 10;
-    min-width: 10rem;
-    max-width: 16rem;
-    pointer-events: none;
-    padding: 0.5rem 0.75rem;
-    border: 1px solid var(--line);
-    border-radius: 0.75rem;
-    /* 不透明：盖在曲线上时半透明背景会让文字和线条混在一起 */
-    background: var(--tip);
-    box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.45);
   }
   /* 放大后的时间段：染一点主色，和普通的范围按钮区分开，表明当前不是"看到现在"的视图 */
   .lat-zoom {

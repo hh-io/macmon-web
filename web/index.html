@@ -320,12 +320,13 @@
         </div>
       </section>
 
-      <!-- 网络延迟：仅在服务端用 -probe 开启时显示 -->
-      <section class="card" style="--i: 12" x-cloak x-show="latEnabled || latError">
-        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <!-- 网络延迟：仅在服务端用 -probe 开启时显示。每个目标一行、各自量程，直连几毫秒和经代理几百毫秒的目标都能看清起伏 -->
+      <section class="card" style="--i: 11" x-cloak x-show="latEnabled || latError">
+        <div class="mb-2 flex flex-wrap items-center justify-between gap-3">
           <div class="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
             <div class="label" x-text="t('latency')"></div>
-            <span class="text-xs text-faint" x-show="latEnabled" x-text="latHintText"></span>
+            <!-- 悬停图表时换成光标处的时间：各行的数字此时显示的是这一刻的值 -->
+            <span class="num text-xs" :class="latHover != null ? 'text-fg' : 'text-faint'" x-show="latEnabled" x-text="latHover != null ? latTipTime : latHintText"></span>
           </div>
           <div class="flex flex-wrap items-center justify-end gap-2">
             <!-- 拖选放大后出现：显示所选时间段，可前后平移或退出放大 -->
@@ -351,90 +352,69 @@
           </div>
         </div>
 
-        <!-- 目标卡片：悬停高亮曲线，点击显示/隐藏 -->
-        <div class="grid gap-3" x-ref="latGrid" :style="`grid-template-columns: repeat(${latCols(latRows.length)}, minmax(0, 1fr))`">
-          <!-- 用 div[role=button] 而不是 <button>：卡片里有块级元素和 dl，button 只允许行内内容，读屏器也会把所有数值拼成一个超长按钮名 -->
-          <template x-for="(row, ri) in latRows" :key="row.id">
-            <div
-              role="button"
-              tabindex="0"
-              class="lat-tile cursor-pointer"
-              :class="latHidden[row.id] && 'is-off'"
-              :style="`--c: var(--${row.color})`"
-              :aria-pressed="!latHidden[row.id]"
-              :aria-label="row.name"
-              @click="toggleLat(row.id)"
-              @keydown.enter.prevent="toggleLat(row.id)"
-              @keydown.space.prevent="toggleLat(row.id)"
-              @mouseenter="focusLat(row.id)"
-              @mouseleave="focusLat(null)"
-              @focus="focusLat(row.id)"
-              @blur="focusLat(null)"
-            >
-              <div class="flex items-start justify-between gap-3">
+        <div class="relative" x-ref="latBox">
+          <div class="transition-opacity duration-300" :class="latLoading && 'opacity-40'">
+            <template x-for="(row, ri) in latRows" :key="row.id">
+              <!-- 分隔线按下标加：x-for 的第一个子元素是 template 本身，first: 选不中第一行 -->
+              <div class="grid gap-3 py-4 lg:grid-cols-[12rem_minmax(0,1fr)_13rem] lg:gap-x-7" :class="ri > 0 && 'border-t border-line'" :style="`--c: var(--${row.color})`">
                 <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <i class="lat-swatch"></i>
-                    <span class="truncate text-sm font-medium text-fg" x-text="row.name"></span>
+                  <div class="flex items-center justify-between gap-3">
+                    <div class="flex min-w-0 items-center gap-2">
+                      <i class="lat-swatch"></i>
+                      <span class="truncate text-sm font-medium text-fg" x-text="row.name"></span>
+                    </div>
+                    <span class="lat-pill" :style="row.stateColor && `--s: var(--${row.stateColor})`" :class="!row.state && 'is-none'">
+                      <i></i><span x-text="t(`lat.s.${row.state ?? 'none'}`)"></span>
+                    </span>
                   </div>
                   <div class="num mt-1 truncate text-[11px] text-faint">
                     <span :title="t(`lat.${row.mode}Tip`)" x-text="t(`lat.${row.mode}`)"></span> · <span x-text="row.addr"></span>
                   </div>
-                </div>
-                <span class="lat-pill" :style="row.stateColor && `--s: var(--${row.stateColor})`" :class="!row.state && 'is-none'">
-                  <i></i><span x-text="t(`lat.s.${row.state ?? 'none'}`)"></span>
-                </span>
-              </div>
-
-              <div class="mt-3 flex items-baseline gap-1">
-                <template x-if="row.value != null || row.state !== 'down'">
-                  <span class="flex items-baseline gap-1">
-                    <span class="num text-3xl font-semibold tracking-tight text-fg" x-num.temp="row.value"></span>
-                    <span class="text-xs text-muted">ms</span>
-                  </span>
-                </template>
-                <template x-if="row.value == null && row.state === 'down'">
-                  <span class="text-2xl font-semibold text-temp" x-text="t('lat.timeout')"></span>
-                </template>
-              </div>
-
-              <div class="lat-strip mt-3" aria-hidden="true">
-                <template x-for="(b, bi) in (latBucketRows[ri] ?? [])" :key="bi">
-                  <span :class="bi === latHoverBucket && 'is-on'" :data-s="b.state" :style="b.color && `background: var(--${b.color})`" :title="b.title"></span>
-                </template>
-              </div>
-
-              <dl class="mt-3 grid gap-2" :style="`grid-template-columns: repeat(${row.stats.length}, minmax(0, 1fr))`">
-                <template x-for="[k, v, unit] in row.stats" :key="k">
-                  <div class="min-w-0">
-                    <dt class="text-[10px] tracking-wide text-faint uppercase" x-text="k"></dt>
-                    <dd class="num mt-0.5 truncate text-[13px] text-fg"><span x-text="v"></span><span class="ml-0.5 text-[10px] text-faint" x-show="v !== '—'" x-text="unit"></span></dd>
+                  <div class="mt-2 flex items-baseline gap-1">
+                    <template x-if="row.value != null || row.state !== 'down'">
+                      <span class="flex items-baseline gap-1">
+                        <span class="num text-3xl font-semibold tracking-tight text-fg" x-num.temp="row.value"></span>
+                        <span class="text-xs text-muted">ms</span>
+                      </span>
+                    </template>
+                    <template x-if="row.value == null && row.state === 'down'">
+                      <span class="text-2xl font-semibold text-temp" x-text="t('lat.timeout')"></span>
+                    </template>
                   </div>
-                </template>
-              </dl>
-            </div>
-          </template>
-        </div>
+                </div>
 
-        <div class="relative mt-5">
-          <div x-ref="latChart" class="lat-chart chart h-56 w-full transition-opacity duration-300" :class="latLoading && 'opacity-40'"></div>
-          <!-- 拖选的选区和时间标签由 attachLatBrush 直接改 DOM，不经过 Alpine：pointermove 每帧都触发 -->
-          <div class="lat-sel" x-ref="latSel" hidden></div>
-          <div class="lat-sel-label" x-ref="latSelLabel" hidden><span></span><span></span></div>
-          <div class="lat-tip" x-show="latTip && latTipRows.length" :style="latTipStyle">
-            <div class="num mb-1.5 text-[11px] text-muted" x-text="latTipTime"></div>
-            <template x-for="r in latTipRows" :key="r.id">
-              <div class="flex items-center gap-2 py-0.5 text-xs">
-                <i class="h-[3px] w-3 shrink-0 rounded-full" :style="`background: var(--${r.color})`"></i>
-                <span class="min-w-0 flex-1 truncate text-muted" x-text="r.name"></span>
-                <span class="num font-medium" :class="r.bad ? 'text-temp' : 'text-fg'" x-text="r.value"></span>
-                <span class="num text-[10px] text-temp" x-show="r.loss" x-text="r.loss"></span>
+                <div class="min-w-0">
+                  <div class="lat-chart chart h-24 w-full" :data-lat-chart="row.id"></div>
+                  <!-- 状态条和时间轴左边让出 y 轴宽度，与绘图区的时间对齐 -->
+                  <div class="lat-strip mt-1.5" :style="`margin-left: ${latAxisW}px`" aria-hidden="true">
+                    <template x-for="(b, bi) in (latBucketRows[ri] ?? [])" :key="bi">
+                      <span :class="bi === latHoverBucket && 'is-on'" :data-s="b.state" :style="b.color && `background: var(--${b.color})`" :title="b.title"></span>
+                    </template>
+                  </div>
+                  <div class="relative mt-1.5 h-3.5" :style="`margin-left: ${latAxisW}px`" x-show="ri === latRows.length - 1" aria-hidden="true">
+                    <template x-for="tk in latAxisTicks" :key="tk.key">
+                      <span class="num absolute top-0 text-[10px] leading-none whitespace-nowrap text-faint" :style="tk.style" x-text="tk.label"></span>
+                    </template>
+                  </div>
+                </div>
+
+                <dl class="grid grid-cols-4 gap-3 lg:grid-cols-2 lg:content-start lg:gap-x-4">
+                  <template x-for="[k, v, unit] in row.stats" :key="k">
+                    <div class="min-w-0">
+                      <dt class="text-[10px] tracking-wide text-faint uppercase" x-text="k"></dt>
+                      <dd class="num mt-0.5 truncate text-sm text-fg"><span x-text="v"></span><span class="ml-0.5 text-[10px] text-faint" x-show="v !== '—'" x-text="unit"></span></dd>
+                    </div>
+                  </template>
+                </dl>
               </div>
             </template>
           </div>
+          <!-- 拖选的选区和时间标签由 attachLatBrush 直接改 DOM，不经过 Alpine：pointermove 每帧都触发。选区纵向覆盖所有行 -->
+          <div class="lat-sel" x-ref="latSel" hidden></div>
+          <div class="lat-sel-label" x-ref="latSelLabel" hidden><span></span><span></span></div>
           <div class="pointer-events-none absolute inset-0 grid place-items-center text-sm text-faint" x-show="latEnabled && latEmpty" x-text="t('lat.empty')"></div>
         </div>
-        <div class="mt-2 flex items-start justify-between gap-3">
+        <div class="mt-1 flex items-start justify-between gap-3">
           <p class="text-xs text-temp" x-show="latError" x-text="latError"></p>
           <!-- 触屏不支持拖选（见 attachLatBrush），不显示这句提示 -->
           <p class="ml-auto text-[11px] text-faint pointer-coarse:hidden" x-show="latEnabled && !latEmpty" x-text="t('lat.dragHint')"></p>
