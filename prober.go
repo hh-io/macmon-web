@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -69,6 +70,137 @@ type probeCycle struct {
 	R map[string]probeResult `json:"r"`
 }
 
+// probeHistory 按列存放保留期内的历史：t 是共享的时间轴，每个目标一列、与 t 等长。
+// 不存 []probeCycle：每轮一个 map 加六个 *float64 约 650 B，30 天要 28 MB 常驻堆，列式不到十分之一。
+// 已从配置里删掉的目标也留着列，compact 照样写回，改回原配置还能看到这段历史。
+type probeHistory struct {
+	t    []int64
+	cols map[string]*probeColumn
+}
+
+// probeColumn 里 NaN 对应 JSON 的 null（该轮全部失败）；has 为 false 表示这一轮没有该目标（后加的、已删的），其余字段无意义。
+type probeColumn struct {
+	p50, min, max []float64
+	lost, n       []uint8
+	has           []bool
+	// has 为 true 的个数：裁剪到 0 说明该目标已整段过期，删掉整列，否则删掉的目标会留下一列全空的切片。
+	count int
+}
+
+// insert 按时间插入，同一时间戳排在已有数据之后：加载时文件里乱序的行（时钟回拨）也靠它保持稳定的时间顺序。
+func (h *probeHistory) insert(c probeCycle) {
+	i, _ := slices.BinarySearchFunc(h.t, c.T, func(e, t int64) int {
+		if e <= t {
+			return -1
+		}
+		return 1
+	})
+	if h.cols == nil {
+		h.cols = map[string]*probeColumn{}
+	}
+	for id := range c.R {
+		if h.cols[id] == nil {
+			n := len(h.t)
+			h.cols[id] = &probeColumn{
+				p50: make([]float64, n), min: make([]float64, n), max: make([]float64, n),
+				lost: make([]uint8, n), n: make([]uint8, n), has: make([]bool, n),
+			}
+		}
+	}
+	h.t = slices.Insert(h.t, i, c.T)
+	for id, col := range h.cols {
+		r, ok := c.R[id]
+		var p50, lo, hi float64
+		if ok {
+			p50, lo, hi = nanIfNil(r.P50), nanIfNil(r.Min), nanIfNil(r.Max)
+			col.count++
+		}
+		col.p50 = slices.Insert(col.p50, i, p50)
+		col.min = slices.Insert(col.min, i, lo)
+		col.max = slices.Insert(col.max, i, hi)
+		col.lost = slices.Insert(col.lost, i, uint8(r.Lost))
+		col.n = slices.Insert(col.n, i, uint8(r.N))
+		col.has = slices.Insert(col.has, i, ok)
+	}
+}
+
+// prune 删掉 cutoff 之前的数据。切片原地前移、容量不变，稳态下每轮追加不会再分配。
+func (h *probeHistory) prune(cutoff int64) {
+	i := sort.Search(len(h.t), func(i int) bool { return h.t[i] >= cutoff })
+	if i == 0 {
+		return
+	}
+	h.t = slices.Delete(h.t, 0, i)
+	for id, col := range h.cols {
+		for _, ok := range col.has[:i] {
+			if ok {
+				col.count--
+			}
+		}
+		if col.count == 0 {
+			delete(h.cols, id)
+			continue
+		}
+		col.p50 = slices.Delete(col.p50, 0, i)
+		col.min = slices.Delete(col.min, 0, i)
+		col.max = slices.Delete(col.max, 0, i)
+		col.lost = slices.Delete(col.lost, 0, i)
+		col.n = slices.Delete(col.n, 0, i)
+		col.has = slices.Delete(col.has, 0, i)
+	}
+}
+
+// cycle 把第 i 行还原成落盘格式；只在 compact 时用，平时不为每行分配 map。
+func (h *probeHistory) cycle(i int) probeCycle {
+	c := probeCycle{T: h.t[i], R: make(map[string]probeResult, len(h.cols))}
+	for id, col := range h.cols {
+		if col.has[i] {
+			c.R[id] = probeResult{
+				P50: floatPtr(col.p50[i]), Min: floatPtr(col.min[i]), Max: floatPtr(col.max[i]),
+				Lost: int(col.lost[i]), N: int(col.n[i]),
+			}
+		}
+	}
+	return c
+}
+
+// view 返回 [lo, hi) 的子切片视图，nil 列（窗口内没有这个目标）原样返回 nil。
+func (col *probeColumn) view(lo, hi int) *probeColumn {
+	if col == nil {
+		return nil
+	}
+	return &probeColumn{
+		p50: col.p50[lo:hi], min: col.min[lo:hi], max: col.max[lo:hi],
+		lost: col.lost[lo:hi], n: col.n[lo:hi], has: col.has[lo:hi],
+	}
+}
+
+func (col *probeColumn) ok(i int) bool { return col != nil && col.has[i] }
+
+// fitsColumns 检查计数能否放进 uint8：正常每轮只有 probeCount 次，超出范围只可能是文件被改坏了。
+func fitsColumns(c probeCycle) bool {
+	for _, r := range c.R {
+		if r.Lost < 0 || r.Lost > math.MaxUint8 || r.N < 0 || r.N > math.MaxUint8 {
+			return false
+		}
+	}
+	return true
+}
+
+func nanIfNil(v *float64) float64 {
+	if v == nil {
+		return math.NaN()
+	}
+	return *v
+}
+
+func floatPtr(v float64) *float64 {
+	if math.IsNaN(v) {
+		return nil
+	}
+	return &v
+}
+
 // Prober 在后台定时对目标做 TCP connect 计时，不依赖页面是否打开，历史以 JSON Lines 追加落盘。
 type Prober struct {
 	targets  []probeTarget
@@ -76,9 +208,9 @@ type Prober struct {
 	keep     time.Duration
 	path     string
 
-	mu     sync.Mutex
-	cycles []probeCycle
-	file   *os.File
+	mu   sync.Mutex
+	hist probeHistory
+	file *os.File
 
 	// 以下只在 Run 协程里读写。物理链路和目标的状态每轮都会更新，只在变化时记日志，免得每分钟刷一条。
 	lastLink string
@@ -498,13 +630,7 @@ func (p *Prober) record(c probeCycle) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// 运行中时钟被回拨时按时间插入，裁剪和 Snapshot 的二分查找都依赖有序。
-	i, _ := slices.BinarySearchFunc(p.cycles, c.T, func(e probeCycle, t int64) int {
-		if e.T <= t {
-			return -1
-		}
-		return 1
-	})
-	p.cycles = slices.Insert(p.cycles, i, c)
+	p.hist.insert(c)
 	p.pruneLocked(time.Now())
 	if p.file != nil {
 		if _, err := p.file.Write(append(line, '\n')); err != nil {
@@ -514,11 +640,7 @@ func (p *Prober) record(c probeCycle) {
 }
 
 func (p *Prober) pruneLocked(now time.Time) {
-	cutoff := now.Add(-p.keep).Unix()
-	i := sort.Search(len(p.cycles), func(i int) bool { return p.cycles[i].T >= cutoff })
-	if i > 0 {
-		p.cycles = slices.Delete(p.cycles, 0, i)
-	}
+	p.hist.prune(now.Add(-p.keep).Unix())
 }
 
 func (p *Prober) load() error {
@@ -530,7 +652,8 @@ func (p *Prober) load() error {
 		return err
 	}
 	defer f.Close()
-	var cycles []probeCycle
+	// 边读边插入列，不先攒成 []probeCycle：那样启动时堆峰值又回到每轮 650 B，Go 归还内存很慢，常驻占用也跟着高。
+	var hist probeHistory
 	bad := 0
 	// 用 ReadBytes 而不是 Scanner：Scanner 遇到超长的坏行会直接报错，一行损坏就让整份历史读不出来。
 	r := bufio.NewReader(f)
@@ -539,10 +662,10 @@ func (p *Prober) load() error {
 		if len(bytes.TrimSpace(line)) > 0 {
 			var c probeCycle
 			// 进程被强杀时最后一行可能只写了一半，跳过即可，compact 会把它清掉。
-			if jerr := json.Unmarshal(line, &c); jerr != nil || c.T == 0 {
+			if jerr := json.Unmarshal(line, &c); jerr != nil || c.T == 0 || !fitsColumns(c) {
 				bad++
 			} else {
-				cycles = append(cycles, c)
+				hist.insert(c)
 			}
 		}
 		if errors.Is(err, io.EOF) {
@@ -555,10 +678,8 @@ func (p *Prober) load() error {
 	if bad > 0 {
 		slog.Warn("skipped corrupt probe history lines", "count", bad)
 	}
-	// 系统时钟被回拨时追加的行可能乱序，二分裁剪依赖有序。
-	slices.SortStableFunc(cycles, func(a, b probeCycle) int { return cmp.Compare(a.T, b.T) })
 	p.mu.Lock()
-	p.cycles = cycles
+	p.hist = hist
 	p.pruneLocked(time.Now())
 	p.mu.Unlock()
 	return nil
@@ -579,8 +700,8 @@ func (p *Prober) compact() error {
 	}
 	w := bufio.NewWriter(tmp)
 	enc := json.NewEncoder(w)
-	for _, c := range p.cycles {
-		if err = enc.Encode(c); err != nil {
+	for i := range p.hist.t {
+		if err = enc.Encode(p.hist.cycle(i)); err != nil {
 			break
 		}
 	}
@@ -733,41 +854,44 @@ func (p *Prober) Snapshot(from, to time.Time) latencyResponse {
 		resp.Series[si] = latencySeries{ID: t.ID, Name: t.Name, Mode: t.Mode, P50: []*float64{}, Max: []*float64{}, Lost: []*int{}, N: []*int{}}
 	}
 
-	// 整个计算都在锁内：pruneLocked 会原地挪动 p.cycles 的元素，解锁后再读子切片可能读到错位的数据。
+	// 整个计算都在锁内：insert / prune 会原地挪动各列的元素，解锁后再读子切片可能读到错位的数据。
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	lo := sort.Search(len(p.cycles), func(i int) bool { return p.cycles[i].T >= resp.From })
-	hi := sort.Search(len(p.cycles), func(i int) bool { return p.cycles[i].T > resp.To })
-	cycles := p.cycles[lo:hi]
+	h := &p.hist
+	lo := sort.Search(len(h.t), func(i int) bool { return h.t[i] >= resp.From })
+	hi := sort.Search(len(h.t), func(i int) bool { return h.t[i] > resp.To })
+	ts := h.t[lo:hi]
+	cols := make([]*probeColumn, len(p.targets))
 	for si, t := range p.targets {
-		resp.Series[si].Stats = seriesStats(cycles, t.ID, p.interval)
+		cols[si] = h.cols[t.ID].view(lo, hi)
+		resp.Series[si].Stats = seriesStats(ts, cols[si], p.interval)
 	}
 	if step == p.interval {
-		p.appendRaw(&resp, cycles)
+		appendRaw(&resp, ts, cols)
 	} else {
-		p.appendBuckets(&resp, cycles, int64(step.Seconds()))
+		appendBuckets(&resp, ts, cols, int64(step.Seconds()))
 	}
 	return resp
 }
 
-func (p *Prober) appendRaw(resp *latencyResponse, cycles []probeCycle) {
-	for _, c := range cycles {
-		resp.T = append(resp.T, c.T)
-		for si, t := range p.targets {
+// cols 与 resp.Series 一一对应，nil 表示保留期内没有这个目标的数据。
+func appendRaw(resp *latencyResponse, ts []int64, cols []*probeColumn) {
+	for i, t := range ts {
+		resp.T = append(resp.T, t)
+		for si, col := range cols {
 			s := &resp.Series[si]
-			r, ok := c.R[t.ID]
-			if !ok {
+			if !col.ok(i) {
 				s.P50, s.Max, s.Lost, s.N = append(s.P50, nil), append(s.Max, nil), append(s.Lost, nil), append(s.N, nil)
 				continue
 			}
-			lost, n := r.Lost, r.N
-			s.P50, s.Max, s.Lost, s.N = append(s.P50, r.P50), append(s.Max, r.Max), append(s.Lost, &lost), append(s.N, &n)
+			lost, n := int(col.lost[i]), int(col.n[i])
+			s.P50, s.Max, s.Lost, s.N = append(s.P50, floatPtr(col.p50[i])), append(s.Max, floatPtr(col.max[i])), append(s.Lost, &lost), append(s.N, &n)
 		}
 	}
 }
 
 // appendBuckets 按 step 对齐分桶；没有任何一轮的桶直接跳过，前端据间距识别断档。
-func (p *Prober) appendBuckets(resp *latencyResponse, cycles []probeCycle, step int64) {
+func appendBuckets(resp *latencyResponse, ts []int64, cols []*probeColumn, step int64) {
 	type acc struct {
 		vals    []float64
 		max     float64
@@ -775,7 +899,7 @@ func (p *Prober) appendBuckets(resp *latencyResponse, cycles []probeCycle, step 
 		lost, n int
 		seen    bool
 	}
-	accs := make([]acc, len(p.targets))
+	accs := make([]acc, len(cols))
 	flush := func(key, first, last int64) {
 		// 点画在桶中间，但不超出桶内实际有数据的范围：窗口两端的桶往往只有一部分，否则点会落到窗口外或"未来"。
 		resp.T = append(resp.T, min(max(key+step/2, first), last))
@@ -801,64 +925,68 @@ func (p *Prober) appendBuckets(resp *latencyResponse, cycles []probeCycle, step 
 		}
 	}
 	var key, first, last int64
-	for i, c := range cycles {
-		k := c.T - c.T%step
+	for i, t := range ts {
+		k := t - t%step
 		if i > 0 && k != key {
 			flush(key, first, last)
 		}
 		if i == 0 || k != key {
-			key, first = k, c.T
+			key, first = k, t
 		}
-		last = c.T
-		for si, t := range p.targets {
-			r, ok := c.R[t.ID]
-			if !ok {
+		last = t
+		for si, col := range cols {
+			if !col.ok(i) {
 				continue
 			}
 			a := &accs[si]
 			a.seen = true
-			a.lost += r.Lost
-			a.n += r.N
-			if r.P50 != nil {
-				a.vals = append(a.vals, *r.P50)
+			a.lost += int(col.lost[i])
+			a.n += int(col.n[i])
+			if v := col.p50[i]; !math.IsNaN(v) {
+				a.vals = append(a.vals, v)
 			}
-			if r.Max != nil && (!a.hasMax || *r.Max > a.max) {
-				a.max, a.hasMax = *r.Max, true
+			if v := col.max[i]; !math.IsNaN(v) && (!a.hasMax || v > a.max) {
+				a.max, a.hasMax = v, true
 			}
 		}
 	}
-	if len(cycles) > 0 {
+	if len(ts) > 0 {
 		flush(key, first, last)
 	}
 }
 
 // seriesStats 的抖动是相邻两轮中位数之差的平均；中间隔了断档（睡眠、停机）或整轮超时就重新开始算，不把前后两段当成相邻。
-func seriesStats(cycles []probeCycle, id string, interval time.Duration) latencyStats {
+func seriesStats(ts []int64, col *probeColumn, interval time.Duration) latencyStats {
 	var st latencyStats
 	var vals []float64
 	var jitterSum float64
 	var jitterN, lost, probes int
-	var prev *float64
+	var prev float64
 	var prevT int64
+	hasPrev := false
+	lastI := -1
 	gap := int64(interval.Seconds() * 2.5)
-	for _, c := range cycles {
-		r, ok := c.R[id]
-		if !ok {
-			prev = nil
+	for i, t := range ts {
+		if !col.ok(i) {
+			hasPrev = false
 			continue
 		}
-		lost += r.Lost
-		probes += r.N
-		if r.P50 != nil {
-			vals = append(vals, *r.P50)
-			if prev != nil && c.T-prevT <= gap {
-				jitterSum += abs(*r.P50 - *prev)
+		lost += int(col.lost[i])
+		probes += int(col.n[i])
+		v := col.p50[i]
+		if !math.IsNaN(v) {
+			vals = append(vals, v)
+			if hasPrev && t-prevT <= gap {
+				jitterSum += abs(v - prev)
 				jitterN++
 			}
 		}
-		prev, prevT = r.P50, c.T
-		st.Last = r.P50
-		lastLost, lastN := r.Lost, r.N
+		hasPrev, prev, prevT = !math.IsNaN(v), v, t
+		lastI = i
+	}
+	if lastI >= 0 {
+		st.Last = floatPtr(col.p50[lastI])
+		lastLost, lastN := int(col.lost[lastI]), int(col.n[lastI])
 		st.LastLost, st.LastN = &lastLost, &lastN
 	}
 	if len(vals) > 0 {

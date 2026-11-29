@@ -17,7 +17,7 @@ curl -s 127.0.0.1:8000/api/json | jq   # 看一帧原始数据，确认字段名
 
 - `main.go`：flag 解析、HTTP 路由（`GET /` 静态、`/api/stream` SSE、`/api/json` 单帧快照、`/api/latency` 延迟历史）、优雅退出。
 - `sampler.go`：`Sampler` 管理 macmon 子进程生命周期和订阅者广播。
-- `prober.go`：可选的延迟探测（`-probe`），后台常驻、不随页面启停，历史以 JSON Lines 落盘，`/api/latency` 输出列式数据；窗口点数超过 `maxChartPoints` 时按桶聚合，汇总统计（平均 / P95 / 抖动 / 丢包）始终在服务端用原始数据算。
+- `prober.go`：可选的延迟探测（`-probe`），后台常驻、不随页面启停，历史以 JSON Lines 落盘，内存里按列存（`probeHistory`：共享时间轴 + 每目标一组切片，NaN 表示 null，不要改回每轮一个 map，30 天会多占二十多 MB），`/api/latency` 输出列式数据；窗口点数超过 `maxChartPoints` 时按桶聚合，汇总统计（平均 / P95 / 抖动 / 丢包）始终在服务端用原始数据算。
 - `web/app.js`：Alpine 组件 `dash`、I18N 字典、uPlot 图表、自定义指令 `x-num` / `x-spin`。
 - `web/index.html`：页面模板；`<head>` 里有一段内联脚本在首帧前解析主题并设置 `data-theme`，避免闪烁。
 - `web/input.css`：Tailwind v4 入口 + CSS 变量（深色为 `:root` 默认，浅色在 `:root[data-theme="light"]`）。
