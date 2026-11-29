@@ -335,40 +335,16 @@ function gradientFill(color, top) {
   };
 }
 
-// uPlot 默认时间刻度是 ":30" 加一行美式日期，这里统一成 24 小时制；刻度都在整分时省掉秒。
-function timeTicks(_, splits) {
-  const pad = (n) => String(n).padStart(2, "0");
-  const withSec = splits.some((ts) => ts % 60 !== 0);
-  return splits.map((ts) => {
-    const d = new Date(ts * 1000);
-    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-    return withSec ? `${hm}:${pad(d.getSeconds())}` : hm;
-  });
-}
-
-function makeChart(el, { series, data, axes = false, range }) {
-  const muted = cssVar("muted");
-  const font = "11px ui-sans-serif, -apple-system, sans-serif";
+// 无坐标轴的迷你曲线（顶栏功耗、指标卡）。
+function makeChart(el, { series, data, range }) {
   const opts = {
     width: el.clientWidth || 300,
     height: el.clientHeight || 64,
-    padding: axes ? [8, 8, 0, 0] : [4, 0, 2, 0],
+    padding: [4, 0, 2, 0],
     legend: { show: false },
-    cursor: axes ? { drag: { x: false, y: false }, points: { size: 7 } } : { show: false },
+    cursor: { show: false },
     scales: { x: { time: true }, y: { range } },
-    axes: axes
-      ? [
-          { stroke: muted, font, grid: { show: false }, ticks: { show: false }, space: 90, size: 30, values: timeTicks },
-          {
-            stroke: muted,
-            font,
-            size: 44,
-            grid: { stroke: cssVar("line"), width: 1 },
-            ticks: { show: false },
-            values: (_, vals) => vals.map((v) => `${v}%`),
-          },
-        ]
-      : [{ show: false }, { show: false }],
+    axes: [{ show: false }, { show: false }],
     series: [
       {},
       ...series.map((s) => {
@@ -725,30 +701,18 @@ function latData(width) {
   return [lat.t, ...lat.series.map((s) => s.trend)];
 }
 
-function latTicks(u, splits) {
-  const long = u.scales.x.max - u.scales.x.min > 36 * 3600;
-  return splits.map((ts) => {
-    const d = new Date(ts * 1000);
-    const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-    if (!long) return hm;
-    return hm === "00:00" ? `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}` : `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${hm}`;
-  });
-}
-
-// 刻度最小 1 分钟：探测本来就是分钟级，秒级刻度格式化后会出现重复的 "05:28"。
+// 时间刻度的候选步长，最小 1 分钟：探测本来就是分钟级，秒级刻度格式化后会出现重复的 "05:28"。
 const LAT_X_INCRS = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 172800, 345600, 604800];
 
-// 对数轴按 1-2-5 取整，比 uPlot 默认的整数量级更贴合数据，也不会出现一堆不标数字的次网格线。
-function floor125(v) {
-  const p = 10 ** Math.floor(Math.log10(v));
-  const m = v / p;
-  return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p;
+// 跨度超过一天半时带上日期；午夜只写日期，读起来像分隔线。
+function latTickLabel(ts, long) {
+  const d = new Date(ts * 1000);
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (!long) return hm;
+  const md = `${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}`;
+  return hm === "00:00" ? md : `${md} ${hm}`;
 }
-function ceil125(v) {
-  const p = 10 ** Math.floor(Math.log10(v));
-  const m = v / p;
-  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
-}
+
 // 每行各自的量程，按原始值算：曲线是平滑过的，按它定范围会把原始淡线上的尖峰裁到图外。
 // 对数刻度：偶发尖峰比平时高一两个数量级时，基线也不会被压成一条直线。
 // 上下至少差 1.5 倍：几乎不变的延迟（如网关稳定在 1 ms）不会把零点几毫秒的抖动放大成满屏起伏。
@@ -759,7 +723,8 @@ function latRowRange(si) {
     let lo = s?.lo ?? min;
     let hi = s?.hi ?? max;
     if (lo == null || hi == null) return [1, 10];
-    lo = Math.max(lo / 1.15, 0.1);
+    // 下限只防 0 和负数：本机或局域网服务可能只有几十微秒，钳得太高整条线会掉到图外。
+    lo = Math.max(lo / 1.15, 1e-3);
     hi = Math.max(hi * 1.15, lo * 1.5);
     return [lo, hi];
   };
@@ -879,8 +844,12 @@ function drawGapBridges(si) {
   };
 }
 
+// 与 Tailwind 的 lg 断点一致：lg 起各行横排，图表上下对齐；以下每行是名称、图表、统计纵向堆叠。
+const latRowsSideBySide = window.matchMedia("(min-width: 64rem)");
+
 // 拖选时间段放大。没用 uPlot 自带的拖选：要在拖动时实时标出起止时间和时长，松手后还要把选区展开成整个绘图区做过渡。
-// 选区画在外层容器上、纵向覆盖所有行：各行共用同一个时间窗口，在哪一行拖都一样。
+// 选区画在外层容器上，lg 起纵向覆盖所有行：各行共用同一个时间窗口，在哪一行拖都一样。
+// lg 以下行间夹着名称和统计，跨行会把它们盖住，只覆盖当前这张图。
 // 只响应鼠标和触控笔：触屏上横向拖动会和页面滚动冲突，触屏用范围按钮即可。
 function attachLatBrush(u, ctx) {
   const { box, sel, label } = ctx;
@@ -893,6 +862,7 @@ function attachLatBrush(u, ctx) {
   const geom = () => {
     const b = box.getBoundingClientRect();
     const o = over.getBoundingClientRect();
+    if (!latRowsSideBySide.matches) return { left: o.left - b.left, top: o.top - b.top, height: o.height };
     const overs = ctx.overs();
     const top = overs[0].getBoundingClientRect().top - b.top;
     return { left: o.left - b.left, top, height: overs[overs.length - 1].getBoundingClientRect().bottom - b.top - top };
@@ -1281,7 +1251,12 @@ document.addEventListener("alpine:init", () => {
           this.latVer++;
           // 目标增减时行数变了，要等 Alpine 渲染出新的图表容器再重建。
           if (changed || !latCharts.length) this.$nextTick(() => this.rebuildLatChart());
-          else setLatChartsData(latCharts[0].u.width);
+          else {
+            setLatChartsData(latCharts[0].u.width);
+            // 窗口跟着时间右移，旧下标对应的已是另一个时刻：按光标当前位置重新取点（同步给各行，并经 setCursor 钩子更新 latHover）。
+            const u = latCharts[0].u;
+            if (this.latHover != null && u.cursor.left >= 0) u.setCursor({ left: u.cursor.left, top: u.cursor.top });
+          }
         } catch (err) {
           if (seq !== latSeq) return;
           this.latError = this.t("latErr", err.message);
@@ -1362,6 +1337,8 @@ document.addEventListener("alpine:init", () => {
       },
 
       rebuildLatChart() {
+        // 旧图的下标对新数据没有意义，等鼠标再动时重新取。
+        this.latHover = null;
         const box = this.$refs.latBox;
         buildLatCharts([...box.querySelectorAll("[data-lat-chart]")], {
           box,
@@ -1390,19 +1367,25 @@ document.addEventListener("alpine:init", () => {
       },
 
       // 时间刻度画在最后一行下方而不是每张图里：各行共用时间轴，重复画只会挤占高度。
-      // 首尾两个刻度贴着绘图区边缘对齐，中间的居中，免得被卡片边缘裁掉。
+      // 按宽度能放下的个数挑步长并对齐到整点；小时及以上的步长按本地时间对齐，天的刻度落在午夜。
       get latAxisTicks() {
         void this.latVer;
-        const span = lat.to - lat.from;
+        const { from, to } = lat;
+        const span = to - from;
         if (span <= 0 || this.latPlotW <= 0) return [];
-        const n = Math.min(8, Math.max(3, Math.floor(this.latPlotW / 110) + 1));
         const long = span > 36 * 3600;
-        return Array.from({ length: n }, (_, i) => {
-          const f = i / (n - 1);
-          const ts = lat.from + f * span;
-          const shift = i === 0 ? "0" : i === n - 1 ? "-100%" : "-50%";
-          return { key: i, label: long ? fmtMdHm(ts) : fmtHm(ts), style: `left: ${f * 100}%; transform: translateX(${shift})` };
-        });
+        // 带日期的标签更宽，间距要放大。
+        const max = Math.max(2, Math.floor(this.latPlotW / (long ? 120 : 80)));
+        const step = LAT_X_INCRS.find((v) => span / v <= max) ?? LAT_X_INCRS.at(-1);
+        const off = -new Date(from * 1000).getTimezoneOffset() * 60;
+        const out = [];
+        for (let ts = Math.ceil((from + off) / step) * step - off; ts <= to; ts += step) {
+          const f = (ts - from) / span;
+          // 贴近两端的刻度收进绘图区，不被卡片边缘裁掉。
+          const shift = f < 0.05 ? "0" : f > 0.95 ? "-100%" : "-50%";
+          out.push({ key: ts, label: latTickLabel(ts, long), style: `left: ${f * 100}%; transform: translateX(${shift})` });
+        }
+        return out;
       },
 
       // 聚合的点显示它覆盖的整段时间：只写一个时刻会让人以为那是某一轮的值。

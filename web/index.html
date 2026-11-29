@@ -186,8 +186,9 @@
           </div>
           <div class="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-track">
             <template x-for="p in powerParts" :key="p.key">
+              <!-- 不过渡宽度：每秒一帧数据，过渡 width 会在高刷屏上逐帧重排重绘 -->
               <span
-                class="h-full transition-[width] duration-700 ease-out first:rounded-l-full"
+                class="h-full first:rounded-l-full"
                 :style="`width: ${p.share * 100}%; background: ${p.bg}`"
               ></span>
             </template>
