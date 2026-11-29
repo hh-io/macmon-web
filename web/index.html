@@ -357,7 +357,8 @@
           <div class="transition-opacity duration-300" :class="latLoading && 'opacity-40'">
             <template x-for="(row, ri) in latRows" :key="row.id">
               <!-- 分隔线按下标加：x-for 的第一个子元素是 template 本身，first: 选不中第一行 -->
-              <div class="grid gap-3 py-4 lg:grid-cols-[12rem_minmax(0,1fr)_13rem] lg:gap-x-7" :class="ri > 0 && 'border-t border-line'" :style="`--c: var(--${row.color})`">
+              <!-- 两栏：统计并入左栏，曲线拿到更多宽度，同样的时间窗口每像素的点更少 -->
+              <div class="grid gap-3 py-4 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-x-7" :class="ri > 0 && 'border-t border-line'" :style="`--c: var(--${row.color})`">
                 <div class="min-w-0">
                   <div class="flex items-center justify-between gap-3">
                     <div class="flex min-w-0 items-center gap-2">
@@ -382,6 +383,14 @@
                       <span class="text-2xl font-semibold text-temp" x-text="t('lat.timeout')"></span>
                     </template>
                   </div>
+                  <dl class="mt-3 grid grid-cols-4 gap-2">
+                    <template x-for="[k, v, unit] in row.stats" :key="k">
+                      <div class="min-w-0">
+                        <dt class="text-[10px] tracking-wide text-faint uppercase" x-text="k"></dt>
+                        <dd class="num mt-0.5 truncate text-xs text-fg"><span x-text="v"></span><span class="ml-0.5 text-[10px] text-faint" x-show="v !== '—'" x-text="unit"></span></dd>
+                      </div>
+                    </template>
+                  </dl>
                 </div>
 
                 <div class="min-w-0">
@@ -398,21 +407,33 @@
                     </template>
                   </div>
                 </div>
-
-                <dl class="grid grid-cols-4 gap-3 lg:grid-cols-2 lg:content-start lg:gap-x-4">
-                  <template x-for="[k, v, unit] in row.stats" :key="k">
-                    <div class="min-w-0">
-                      <dt class="text-[10px] tracking-wide text-faint uppercase" x-text="k"></dt>
-                      <dd class="num mt-0.5 truncate text-sm text-fg"><span x-text="v"></span><span class="ml-0.5 text-[10px] text-faint" x-show="v !== '—'" x-text="unit"></span></dd>
-                    </div>
-                  </template>
-                </dl>
               </div>
             </template>
           </div>
           <!-- 拖选的选区和时间标签由 attachLatBrush 直接改 DOM，不经过 Alpine：pointermove 每帧都触发。选区纵向覆盖所有行 -->
           <div class="lat-sel" x-ref="latSel" hidden></div>
           <div class="lat-sel-label" x-ref="latSelLabel" hidden><span></span><span></span></div>
+          <!-- 悬停气泡：内容走 Alpine（latTip），位置由 placeLatTip 在 setCursor 里直接写 transform。
+               外层不绑 :style：字符串形式会整段覆盖 style，冲掉 x-show 的 display 和这里写的 transform -->
+          <div class="lat-tip" x-ref="latTip" x-cloak x-show="latTip">
+            <template x-if="latTip">
+              <div :style="`--c: var(--${latTip.color})`">
+                <div class="num text-[11px] text-muted" x-text="latTip.time"></div>
+                <div class="mt-1 flex items-baseline justify-between gap-3">
+                  <span class="flex min-w-0 items-center gap-1.5 text-xs text-muted"><i class="lat-swatch"></i><span class="truncate" x-text="latTip.name"></span></span>
+                  <span class="num shrink-0 text-lg font-semibold" :class="latTip.down ? 'text-temp' : 'text-fg'" x-text="latTip.value"></span>
+                </div>
+                <dl class="num mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-[11px]">
+                  <dt class="text-muted" x-text="t('lat.trend')"></dt>
+                  <dd class="text-right text-fg" x-text="latTip.trend"></dd>
+                  <dt class="text-muted" x-text="t('lat.peak')"></dt>
+                  <dd class="text-right text-fg" x-text="latTip.peak"></dd>
+                  <dt class="text-muted" x-text="t('lat.loss')"></dt>
+                  <dd class="text-right" :class="latTip.lossBad ? 'text-power' : 'text-fg'" x-text="latTip.loss"></dd>
+                </dl>
+              </div>
+            </template>
+          </div>
           <div class="pointer-events-none absolute inset-0 grid place-items-center text-sm text-faint" x-show="latEnabled && latEmpty" x-text="t('lat.empty')"></div>
         </div>
         <div class="mt-1 flex items-start justify-between gap-3">

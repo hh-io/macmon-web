@@ -321,6 +321,20 @@
     font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
+  /* 悬停气泡：left/top 固定为 0，位置只改 transform，跟随鼠标时不触发重排 */
+  .lat-tip {
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 7;
+    width: 12rem;
+    padding: 0.625rem 0.75rem;
+    pointer-events: none;
+    border: 1px solid var(--line);
+    border-radius: 0.75rem;
+    background: var(--tip);
+    box-shadow: 0 12px 28px -12px rgba(0, 0, 0, 0.6);
+  }
   .lat-sel-label > span:first-child {
     color: var(--fg);
     font-weight: 500;

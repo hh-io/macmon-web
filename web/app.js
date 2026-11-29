@@ -96,6 +96,7 @@ const I18N = {
     "lat.jitter": "抖动",
     "lat.peak": "峰值",
     "lat.loss": "丢包",
+    "lat.trend": "趋势",
     "lat.direct": "直连",
     "lat.tls": "TLS",
     "lat.directTip": "绕过代理，直接测 TCP 握手",
@@ -177,6 +178,7 @@ const I18N = {
     "lat.jitter": "Jitter",
     "lat.peak": "Peak",
     "lat.loss": "Loss",
+    "lat.trend": "Trend",
     "lat.direct": "Direct",
     "lat.tls": "TLS",
     "lat.directTip": "TCP handshake, bypassing proxies",
@@ -618,13 +620,35 @@ function summarize(s) {
   };
 }
 
+// sorted 须已升序；线性插值，样本少时也不会跳到相邻的值上。
+function quantile(sorted, p) {
+  const i = (sorted.length - 1) * p;
+  const lo = Math.floor(i);
+  return sorted[lo] + (sorted[Math.ceil(i)] - sorted[lo]) * (i - lo);
+}
+
 // 合盖睡眠、服务停机期间没有探测，超过 2.5 个点距就插一个空点让曲线断开，并记下位置供 drawGapBridges 补虚线。
 function setLatency(resp) {
   const gap = resp.step * 2.5;
   const t = [];
   const gaps = [];
   // trend 先给空数组：目标增减时旧图要到 $nextTick 才重建，期间的重绘会读到还没算趋势的新 series。
-  const series = resp.series.map((s) => ({ id: s.id, name: s.name, mode: s.mode, stats: s.stats, p50: [], max: [], lost: [], n: [], trend: [], lo: null, hi: null }));
+  const series = resp.series.map((s) => ({
+    id: s.id,
+    name: s.name,
+    mode: s.mode,
+    stats: s.stats,
+    p50: [],
+    max: [],
+    lost: [],
+    n: [],
+    trend: [],
+    p1: null,
+    p99: null,
+    med: null,
+    tlo: null,
+    thi: null,
+  }));
   resp.t.forEach((ts, i) => {
     if (t.length && ts - t[t.length - 1] > gap) {
       gaps.push(t.length);
@@ -644,12 +668,13 @@ function setLatency(resp) {
       series[si].n.push(src.n[i]);
     });
   });
+  // 量程按 P1–P99 定，不按最小 / 最大值：一次 5 ms 的尖峰不该把 1 ms 的基线压到行底。
   for (const s of series) {
-    for (const v of s.p50) {
-      if (v == null) continue;
-      if (s.lo == null || v < s.lo) s.lo = v;
-      if (s.hi == null || v > s.hi) s.hi = v;
-    }
+    const sorted = s.p50.filter((v) => v != null).sort((a, b) => a - b);
+    if (!sorted.length) continue;
+    s.p1 = quantile(sorted, 0.01);
+    s.p99 = quantile(sorted, 0.99);
+    s.med = quantile(sorted, 0.5);
   }
   const ids = (a) => a.map((s) => s.id).join();
   const changed = ids(series) !== ids(lat.series);
@@ -695,9 +720,18 @@ function rollingMedian(vals, half) {
 }
 
 // 平滑窗口按像素定，所以要传图表宽度；宽度变化导致窗口变化时需要重新调用。
+// 顺带记下趋势线的上下限：持续一段时间的拥塞会整段高过 P99，量程要把趋势线整条装下。
 function latData(width) {
   lat.trendHalf = trendHalf(width);
-  for (const s of lat.series) s.trend = rollingMedian(s.p50, lat.trendHalf);
+  for (const s of lat.series) {
+    s.trend = rollingMedian(s.p50, lat.trendHalf);
+    s.tlo = s.thi = null;
+    for (const v of s.trend) {
+      if (v == null) continue;
+      if (s.tlo == null || v < s.tlo) s.tlo = v;
+      if (s.thi == null || v > s.thi) s.thi = v;
+    }
+  }
   return [lat.t, ...lat.series.map((s) => s.trend)];
 }
 
@@ -713,36 +747,45 @@ function latTickLabel(ts, long) {
   return hm === "00:00" ? md : `${md} ${hm}`;
 }
 
-// 每行各自的量程，按原始值算：曲线是平滑过的，按它定范围会把原始淡线上的尖峰裁到图外。
-// 对数刻度：偶发尖峰比平时高一两个数量级时，基线也不会被压成一条直线。
-// 上下至少差 1.5 倍：几乎不变的延迟（如网关稳定在 1 ms）不会把零点几毫秒的抖动放大成满屏起伏。
+// 每行各自的量程，线性刻度：范围取原始值的 P1–P99 并装下整条趋势线，超出的尖峰由 drawSpikes 在顶边标出，不压扁整行。
+// 跨度不足最小量程时向两边补齐：网关这类稳定在 1 ms 上下的目标，0.1 ms 的正常抖动不会被放大成满行起伏。
+const LAT_MIN_SPAN_MS = 2;
+const LAT_MIN_SPAN_RATIO = 0.6;
 function latRowRange(si) {
   return (_u, min, max) => {
     // 目标增减时 lat 已换成新数据、旧图要到 $nextTick 才重建，下标可能对不上，退回 uPlot 给的范围。
     const s = lat.series[si];
-    let lo = s?.lo ?? min;
-    let hi = s?.hi ?? max;
-    if (lo == null || hi == null) return [1, 10];
-    // 下限只防 0 和负数：本机或局域网服务可能只有几十微秒，钳得太高整条线会掉到图外。
-    lo = Math.max(lo / 1.15, 1e-3);
-    hi = Math.max(hi * 1.15, lo * 1.5);
+    let lo = s?.p1 != null ? Math.min(s.p1, s.tlo ?? s.p1) : min;
+    let hi = s?.p99 != null ? Math.max(s.p99, s.thi ?? s.p99) : max;
+    if (lo == null || hi == null) return [0, 10];
+    const span = Math.max(LAT_MIN_SPAN_MS, (s?.med ?? hi) * LAT_MIN_SPAN_RATIO);
+    // 跨度够大时也留一点上下边距，曲线不贴着绘图区边缘。
+    const pad = hi - lo < span ? (span - (hi - lo)) / 2 : (hi - lo) * 0.08;
+    lo -= pad;
+    hi += pad;
+    if (lo < 0) {
+      hi -= lo;
+      lo = 0;
+    }
     return [lo, hi];
   };
 }
 
-// 行高只有一百像素左右，最多标三个刻度；量程内没有整齐的刻度时直接标上下边界。
-const LAT_MANTS = [1, 1.5, 2, 3, 5, 7];
+// 行高只有一百像素左右，最多标三个刻度：从小到大试 1 / 2 / 2.5 / 5 × 10ⁿ 的步长，取第一个不超过三个刻度的。
+const LAT_STEP_MANTS = [1, 2, 2.5, 5];
 function latRowSplits(u) {
   const { min, max } = u.scales.y;
-  const out = [];
-  for (let p = 10 ** Math.floor(Math.log10(min)); p <= max; p *= 10) {
-    for (const m of LAT_MANTS) {
-      const v = +(m * p).toPrecision(3);
-      if (v >= min && v <= max) out.push(v);
+  if (!(max > min)) return [min];
+  for (let p = 10 ** Math.floor(Math.log10((max - min) / 3)); ; p *= 10) {
+    for (const m of LAT_STEP_MANTS) {
+      const step = m * p;
+      const first = Math.ceil(min / step) * step;
+      if (first + 3 * step <= max) continue;
+      const out = [];
+      for (let v = first; v <= max; v += step) out.push(+v.toPrecision(6));
+      return out;
     }
   }
-  if (out.length < 2) return [min, max];
-  return out.length > 3 ? [out[0], out[out.length >> 1], out[out.length - 1]] : out;
 }
 const fmtMs = (v) => (v == null ? "" : v >= 1000 ? `${+(v / 1000).toFixed(1)} s` : `${+v.toPrecision(3)} ms`);
 
@@ -775,35 +818,101 @@ function drawLoss(si) {
   };
 }
 
-// 原始中位数画成淡细线垫在趋势线下面（drawAxes 在画曲线之前触发）：平滑会削掉尖峰，这里把它们留着，
-// 也让人看出主线是平滑过的。不平滑时两者重合，不画。
-function drawRawLines(si) {
+// 原始值的波动画成色带垫在趋势线下面（drawAxes 在画曲线之前触发）：每 LAT_BAND_PX 像素一桶，画该桶原始值的 P25–P75。
+// 以前画的是原始淡线，上千个点挤在几百像素里连成一片锯齿；色带只表达"稳不稳"，尖峰交给 drawSpikes。
+// 一桶不足 3 个点时分位数没有意义，色带在那里断开；不平滑（放大到点距够宽）时整条都不画。
+const LAT_BAND_PX = 4;
+function drawBand(si) {
   return (u) => {
     const s = lat.series[si];
     if (lat.trendHalf < 1 || !s) return;
-    const { ctx } = u;
-    clipToPlot(u);
-    ctx.lineWidth = devicePixelRatio;
-    ctx.lineJoin = "round";
-    ctx.globalAlpha = 0.3;
-    ctx.strokeStyle = u.series[1].stroke(u, 1);
-    ctx.beginPath();
-    let pen = false;
+    const { ctx, bbox } = u;
+    const w = LAT_BAND_PX * devicePixelRatio;
+    const segs = [];
+    let seg = [];
+    let col = null;
+    let buf = [];
+    const flush = () => {
+      if (buf.length >= 3) {
+        buf.sort((a, b) => a - b);
+        seg.push([bbox.left + (col + 0.5) * w, u.valToPos(quantile(buf, 0.75), "y", true), u.valToPos(quantile(buf, 0.25), "y", true)]);
+      } else if (seg.length) {
+        segs.push(seg);
+        seg = [];
+      }
+      buf = [];
+    };
     for (let i = 0; i < lat.t.length; i++) {
       const v = s.p50[i];
-      if (v == null) {
-        pen = false;
-        continue;
+      if (v == null) continue;
+      const c = Math.floor((u.valToPos(lat.t[i], "x", true) - bbox.left) / w);
+      if (c !== col) {
+        if (col != null) flush();
+        // 中间整桶没有数据（睡眠断档）：前一段到此为止。
+        if (col != null && c > col + 1 && seg.length) {
+          segs.push(seg);
+          seg = [];
+        }
+        col = c;
       }
-      const x = u.valToPos(lat.t[i], "x", true);
-      const y = u.valToPos(v, "y", true);
-      if (pen) ctx.lineTo(x, y);
-      else ctx.moveTo(x, y);
-      pen = true;
+      buf.push(v);
     }
-    ctx.stroke();
+    flush();
+    if (seg.length) segs.push(seg);
+    clipToPlot(u);
+    ctx.globalAlpha = 0.16;
+    ctx.fillStyle = u.series[1].stroke(u, 1);
+    for (const sg of segs) {
+      if (sg.length < 2) continue;
+      ctx.beginPath();
+      sg.forEach(([x, top], k) => (k ? ctx.lineTo(x, top) : ctx.moveTo(x, top)));
+      for (let k = sg.length - 1; k >= 0; k--) ctx.lineTo(sg[k][0], sg[k][2]);
+      ctx.closePath();
+      ctx.fill();
+    }
     ctx.restore();
   };
+}
+
+// 平滑会削掉尖峰：高出趋势一定比例的原始点单独画成小圆点；超出量程的在顶边画一个三角，不为它把整行压扁。
+// 不平滑时曲线就是原始值，量程也已包含全部点，不用另画。
+const LAT_SPIKE_RATIO = 1.15;
+const LAT_SPIKE_ABS_MS = 0.3;
+function drawSpikes(si) {
+  return (u) => {
+    const s = lat.series[si];
+    if (lat.trendHalf < 1 || !s) return;
+    const { ctx, bbox } = u;
+    const dpr = devicePixelRatio;
+    const ymax = u.scales.y.max;
+    const color = u.series[1].stroke(u, 1);
+    const warn = cssVar("power");
+    clipToPlot(u);
+    for (let i = 0; i < lat.t.length; i++) {
+      const v = s.p50[i];
+      const t = s.trend[i];
+      if (v == null || t == null || v <= t * LAT_SPIKE_RATIO + LAT_SPIKE_ABS_MS) continue;
+      const x = u.valToPos(lat.t[i], "x", true);
+      ctx.beginPath();
+      if (v > ymax) {
+        ctx.fillStyle = warn;
+        ctx.moveTo(x - 3.5 * dpr, bbox.top + 6 * dpr);
+        ctx.lineTo(x + 3.5 * dpr, bbox.top + 6 * dpr);
+        ctx.lineTo(x, bbox.top);
+        ctx.closePath();
+      } else {
+        ctx.fillStyle = color;
+        ctx.arc(x, u.valToPos(v, "y", true), 1.8 * dpr, 0, Math.PI * 2);
+      }
+      ctx.fill();
+    }
+    ctx.restore();
+  };
+}
+
+// 原始值超出量程时贴在绘图区上下边缘，和顶边的三角对上。
+function rawPointY(u, v) {
+  return Math.min(Math.max(u.valToPos(v, "y"), 0), u.over.clientHeight);
 }
 
 // uPlot 的光标圆点按 series 数据（平滑后的趋势）定位，行里显示的却是原始值；平滑时把圆点挪到原始值上，位置和数字才对得上。
@@ -814,7 +923,34 @@ function placeRawPoint(si) {
     const v = lat.series[si]?.p50[i];
     if (lat.trendHalf < 1 || i == null || v == null) return;
     const el = u.over.querySelector(".lat-pt");
-    if (el) el.style.transform = `translate(${u.valToPos(lat.t[i], "x")}px,${u.valToPos(v, "y")}px)`;
+    if (el) el.style.transform = `translate(${u.valToPos(lat.t[i], "x")}px,${rawPointY(u, v)}px)`;
+  };
+}
+
+// 气泡跟着鼠标：内容由 Alpine 按 latHover 渲染，位置在这里直接改 DOM（mousemove 每帧都触发，不经过响应式）。
+// 只在鼠标所在的那一行显示（latTipSi），放在光标右上方，靠右边时翻到左边，上方放不下时放到点的下方。
+let latTipSi = -1;
+function placeLatTip(si, ctx) {
+  return (u) => {
+    const tip = ctx.tip;
+    const { idx, left } = u.cursor;
+    if (!tip || si !== latTipSi || idx == null || left < 0) return;
+    const s = lat.series[si];
+    const v = s?.p50[idx] ?? s?.trend[idx];
+    const b = ctx.box.getBoundingClientRect();
+    const o = u.over.getBoundingClientRect();
+    const py = v == null ? o.height / 2 : rawPointY(u, v);
+    // 气泡刚出现时 Alpine 还没渲染出内容，量不到尺寸：宽度是 CSS 固定的 12rem，高度只用来判断上方放不放得下，
+    // 向上放时用 translateY(-100%) 以底边对齐，不依赖量到的高度。
+    const tw = tip.offsetWidth || 192;
+    const th = tip.offsetHeight || 132;
+    const ox = o.left - b.left;
+    const oy = o.top - b.top;
+    let x = ox + left + 14;
+    if (x + tw > ox + o.width) x = ox + left - 14 - tw;
+    const y = oy + py;
+    tip.style.transform =
+      y - 12 - th >= 0 ? `translate(${Math.round(x)}px,${Math.round(y - 12)}px) translateY(-100%)` : `translate(${Math.round(x)}px,${Math.round(y + 14)}px)`;
   };
 }
 
@@ -936,6 +1072,8 @@ function destroyLatCharts() {
     c.u.destroy();
   }
   latCharts.length = 0;
+  // 被销毁的图收不到 pointerleave，这里补上。
+  latTipSi = -1;
 }
 
 // 平滑窗口按像素定：宽度变化导致窗口变化时所有行一起重算。
@@ -964,7 +1102,7 @@ function buildLatCharts(els, ctx) {
         cursor: { sync: { key: "lat" }, y: false, drag: { x: false, y: false }, points: { size: 6 } },
         scales: {
           x: { time: true, range: () => [lat.from, lat.to] },
-          y: { distr: 3, range: latRowRange(si) },
+          y: { range: latRowRange(si) },
         },
         axes: [
           { show: false },
@@ -976,8 +1114,6 @@ function buildLatCharts(els, ctx) {
             grid: { stroke: cssVar("line"), width: 1 },
             ticks: { show: false },
             splits: latRowSplits,
-            // uPlot 对数轴默认会把非 10 的整数次方的刻度过滤成 null，会吃掉自定义刻度。
-            filter: (_, splits) => splits,
             values: (_, vals) => vals.map(fmtMs),
           },
         ],
@@ -986,7 +1122,6 @@ function buildLatCharts(els, ctx) {
           {
             stroke: color,
             width: 1.75,
-            fill: gradientFill(color, 0.12),
             // 不写死 show：数据稀疏时 uPlot 自动画点，刚开始积累的几个点不会只剩几段看不清的短线。
             points: { size: 5, width: 1.5 },
             // 给光标圆点一个可查找的 class，供 placeRawPoint 定位。
@@ -994,14 +1129,23 @@ function buildLatCharts(els, ctx) {
           },
         ],
         hooks: {
-          drawAxes: [drawRawLines(si)],
-          draw: [drawGapBridges(si), drawLoss(si)],
-          setCursor: [placeRawPoint(si), (u) => ctx.onHover(u)],
+          drawAxes: [drawBand(si)],
+          draw: [drawGapBridges(si), drawLoss(si), drawSpikes(si)],
+          setCursor: [placeRawPoint(si), (u) => ctx.onHover(u), placeLatTip(si, ctx)],
         },
       },
       [lat.t, lat.series[si].trend],
       el,
     );
+    u.over.addEventListener("pointerenter", () => {
+      latTipSi = si;
+      ctx.onTipRow(si);
+    });
+    u.over.addEventListener("pointerleave", () => {
+      if (latTipSi !== si) return;
+      latTipSi = -1;
+      ctx.onTipRow(-1);
+    });
     let pending = 0;
     const ro = new ResizeObserver(() => {
       cancelAnimationFrame(pending);
@@ -1118,6 +1262,8 @@ document.addEventListener("alpine:init", () => {
       latEnabled: false,
       latRange: Object.hasOwn(LAT_RANGES, loadPref("lat-range") ?? "") ? loadPref("lat-range") : "24h",
       latHover: null,
+      // 鼠标所在的行：气泡只在这一行弹出，其他行只有竖线和圆点。
+      latTipRow: -1,
       latVer: 0,
       latError: "",
       // 状态条的颜色和提示文案只随数据和语言变化，单独存放：放进 latRows 会在每次 mousemove 时重建上百个 Date 和字符串。
@@ -1340,12 +1486,17 @@ document.addEventListener("alpine:init", () => {
         // 旧图的下标对新数据没有意义，等鼠标再动时重新取。
         this.latHover = null;
         const box = this.$refs.latBox;
+        this.latTipRow = -1;
         buildLatCharts([...box.querySelectorAll("[data-lat-chart]")], {
           box,
           sel: this.$refs.latSel,
           label: this.$refs.latSelLabel,
+          tip: this.$refs.latTip,
           overs: () => latCharts.map((c) => c.u.over),
           onHover: (u) => this.onLatCursor(u),
+          onTipRow: (si) => {
+            this.latTipRow = si;
+          },
           onWidth: (w) => {
             this.latPlotW = w - LAT_Y_AXIS_W - LAT_PAD[1] - LAT_PAD[3];
           },
@@ -1412,48 +1563,53 @@ document.addEventListener("alpine:init", () => {
         return h != null && lat.t[h] != null ? Math.floor(((lat.t[h] - lat.from) / (lat.to - lat.from)) * LAT_BUCKETS) : -1;
       },
 
-      // 悬停图表时显示该时刻的值；否则显示最新值和整个时间范围的汇总。
+      // 悬停图表时大数字和状态换成该时刻的值；统计始终是整个时间范围的汇总，这一刻的峰值和丢包在气泡里。
       get latRows() {
         void this.latVer;
         const h = this.latHover;
         const ms = (v, d = 1) => (v != null ? `${v.toFixed(d)}` : "—");
-        const pct = fmtPct;
         return lat.series.map((s, i) => {
           const sum = lat.summary[i];
-          const row = {
+          const lost = h != null ? s.lost[h] : null;
+          const state = h != null ? (lost == null ? null : lossState(lost, s.n[h])) : sum.lastState;
+          return {
             id: s.id,
             name: s.name,
             mode: s.mode,
             addr: s.id.replace(/^tls:/, ""),
             color: LAT_COLORS[i % LAT_COLORS.length],
-          };
-          if (h != null) {
-            const lost = s.lost[h];
-            const state = lost == null ? null : lossState(lost, s.n[h]);
-            return {
-              ...row,
-              value: s.p50[h],
-              state,
-              stateColor: state && LAT_STATE_COLOR[state],
-              stats: [
-                [this.t("lat.peak"), ms(s.max[h]), "ms"],
-                [this.t("lat.loss"), lost != null ? fmtLoss(lost, s.n[h]) : "—", ""],
-              ],
-            };
-          }
-          return {
-            ...row,
-            value: sum.last,
-            state: sum.lastState,
-            stateColor: sum.lastState && LAT_STATE_COLOR[sum.lastState],
+            value: h != null ? s.p50[h] : sum.last,
+            state,
+            stateColor: state && LAT_STATE_COLOR[state],
             stats: [
               [this.t("lat.avg"), ms(sum.avg), "ms"],
               [this.t("lat.p95"), ms(sum.p95), "ms"],
               [this.t("lat.jitter"), ms(sum.jitter), "ms"],
-              [this.t("lat.loss"), pct(sum.loss), ""],
+              [this.t("lat.loss"), fmtPct(sum.loss), ""],
             ],
           };
         });
+      },
+
+      // 气泡内容：原始中位数是主数字（和光标圆点对齐），趋势是图上那条线的值。
+      get latTip() {
+        void this.latVer;
+        const h = this.latHover;
+        const si = this.latTipRow;
+        const s = lat.series[si];
+        if (h == null || !s) return null;
+        const lost = s.lost[h];
+        return {
+          name: s.name,
+          color: LAT_COLORS[si % LAT_COLORS.length],
+          time: this.latTipTime,
+          value: s.p50[h] != null ? fmtMs(s.p50[h]) : lost != null ? this.t("lat.timeout") : "—",
+          down: s.p50[h] == null && lost != null,
+          trend: fmtMs(s.trend[h]) || "—",
+          peak: fmtMs(s.max[h]) || "—",
+          loss: lost != null ? fmtLoss(lost, s.n[h]) : "—",
+          lossBad: lost > 0,
+        };
       },
 
       // 只列保留期内看得全的范围，再加一个刚好覆盖保留期的：保留 7 天时 30d 和 7d 看到的一样，留着只会让人困惑。
