@@ -138,7 +138,7 @@ curl -sf -m 10 https://api.day.app/push -H 'Content-Type: application/json; char
 
 ## 兼容性
 
-支持 Apple Silicon 全系（M1–M4 及 Pro / Max / Ultra），不支持 Intel 机型。CPU 核心卡片按 macmon 上报的核心簇动态布局，Ultra 的双 die 核心以 `D0·` / `D1·` 区分。
+支持 Apple Silicon 全系（M1–M4 及 Pro / Max / Ultra），不支持 Intel 机型。CPU 核心卡片按 macmon 上报的簇数、核心数和卡片宽度动态布局：放得下就各簇并排一行，放不下按簇换行；超过 20 核（Ultra）时切成紧凑热力格并独占一行，双 die 的核心各占一行、行首标 `D0` / `D1`。
 
 > Ultra 和三簇芯片只用模拟数据验证过，未经真机测试，遇到问题欢迎反馈。
 

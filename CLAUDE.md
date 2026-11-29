@@ -39,6 +39,7 @@ curl -s 127.0.0.1:8000/api/json | jq   # 看一帧原始数据，确认字段名
   - 新一轮启动时清空 `latest` / `lastErr`，不把过期数据推给新客户端。
   - Scanner 出错时要先 Kill 子进程再 Wait，否则 macmon 阻塞在写满的管道上。
 - 延迟探测的 direct 模式必须绑定物理网卡（`IP_BOUND_IF`）并用该网卡的 DNS 解析：TUN 代理会在本地完成所有 TCP 握手（任何地址都约 1ms），系统 DNS 在 fake-ip 模式下返回 198.18.x.x。验证探测结果时拿一个不可路由地址（如 `10.255.255.1:9`）当对照，它必须全部丢包。另外 Claude Code 沙箱里的网络也被代理接管，测延迟要在沙箱外跑。
+- CPU 卡排版全在 `coreLayout`（只看簇数、核数、die 和 `coreGridW`，不看芯片型号）：能放一行就并排、否则统一格宽按簇换行、多 die 按 die 分行、超过 `CORE_MANY` 核切紧凑并独占一行。`CORE_GAP_PX` / `CORE_TIER_GAP_PX` / `CORE_DIE_LABEL_PX` 要和模板里的 `gap-1.5` / `gap-x-5` / `w-6` 对应，改一边要改另一边。格子底色由 `coreHeat` 内联，`.core-cell` 不要加 background-color 过渡（每秒都变，会逐帧重绘）。
 - 延迟数据不进 Alpine 响应式（`lat` 在模块作用域），模板里用 `latVer` 计数触发重算；延迟图在单独的 `latCharts` 里（每个目标一张、`cursor.sync` 同步光标），不要放进 `charts` 数组，否则每帧 macmon 数据都会 setData 一遍上万个点。目标增减时要等 Alpine 渲染出新的 `[data-lat-chart]` 容器（`$nextTick`）再 `rebuildLatChart`。
 - 延迟图的点可能是聚合过的：每点的探测次数看 `n[i]`、点距看 `lat.step`，不要用 `lat.count` / `lat.interval` 代替；拖选放大（`attachLatBrush`）直接改 DOM，不经过 Alpine，选区画在外层 `latBox` 上、纵向覆盖所有行。x 轴刻度不在 uPlot 里画，由 `latAxisTicks` 在最后一行下方用 DOM 给出，状态条和刻度左边让出 `LAT_Y_AXIS_W`、图表右边距为 0，才能和绘图区对齐。
 - 延迟曲线画的是前端滑动中位数 `s.trend`（窗口按像素密度定，`latData(width)` 计算，宽度变化要重算）；原始 `s.p50` 不再画成淡线（上千个点挤在几百像素里就是一片毛刺），而是 `drawBand` 按 4 px 一桶画 P25–P75 色带，高出趋势的点由 `drawSpikes` 画成散点、超出量程的在顶边画三角。y 轴是线性的，范围取原始值 P1–P99 并装下整条趋势线，跨度不足 `LAT_MIN_SPAN_MS` / 中位数 × `LAT_MIN_SPAN_RATIO` 时补齐（`latRowRange`），不要改回按最小 / 最大值或对数刻度，否则 0.1 ms 的抖动又会占满一行。

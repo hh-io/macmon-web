@@ -122,46 +122,54 @@
       <!-- CPU 核心（3 列）+ 功耗构成（1 列）：和上下两行共用 4 列网格，卡片边线对齐 -->
       <section class="grid gap-4 lg:grid-cols-4">
         <!-- 核心很多（Ultra）时 CPU 卡片会很高，并排会把功耗卡片拉出大片空白，改为两张卡片各占整行 -->
-        <div class="card" :class="manyCores ? 'lg:col-span-4' : 'lg:col-span-3'" style="--i: 5" x-ref="coreCard">
-          <div class="label" x-text="t('cpuCores')"></div>
-          <div class="mt-4 space-y-5">
-            <template x-for="(tier, ti) in (m?.cpu_tiers ?? [])" :key="ti">
-              <div :style="`--c: var(--${tierColor(ti, m.cpu_tiers.length)})`">
+        <!-- flex 纵向拉伸：与功耗卡并排时格子和单核曲线随卡片高度拉长，两张卡等高、不留空白 -->
+        <div class="card flex flex-col" :class="manyCores ? 'lg:col-span-4' : 'lg:col-span-3'" style="--i: 5" x-ref="coreCard">
+          <div class="flex items-center justify-between gap-3">
+            <div class="label" x-text="t('cpuCores')"></div>
+            <span class="flex items-center gap-1.5 text-[11px] text-muted"><span x-text="t('coreHeat')"></span><i class="core-heat-legend"></i></span>
+          </div>
+          <!-- 排版规则见 app.js 的 coreLayout：能放一行就并排，否则统一格宽按簇换行 -->
+          <div class="mt-4 flex flex-1 flex-wrap content-stretch gap-x-5 gap-y-4">
+            <template x-for="g in coreLayout" :key="g.ti">
+              <div class="flex min-w-0 flex-col" :style="`--c: var(--${tierColor(g.ti, coreLayout.length)}); ${g.box}`">
                 <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
-                  <span class="flex items-center gap-2 font-medium">
+                  <span class="flex items-center gap-2 font-medium whitespace-nowrap">
                     <i class="h-2.5 w-2.5 rounded-[3px] bg-(--c)"></i>
-                    <span class="text-(--c)" x-text="tierName(tier.label)"></span>
-                    <span class="text-muted" x-text="t('nCores', tier.cores.length)"></span>
+                    <span class="text-(--c)" x-text="tierName(g.tier.label)"></span>
+                    <span class="text-muted" x-text="t('nCores', g.tier.cores.length)"></span>
                   </span>
-                  <span class="num text-muted">
-                    <span x-num.int="tier.freq_mhz"></span><span class="text-faint" x-text="` / ${maxFreq(tier.label) || '—'} MHz`"></span> ·
-                    <span class="text-fg" x-num.pct="tier.active_ratio"></span>%
+                  <span class="num whitespace-nowrap text-muted">
+                    <span x-num.int="g.tier.freq_mhz"></span><span class="text-faint" x-text="g.showMax ? ` / ${maxFreq(g.tier.label) || '—'} MHz` : ' MHz'"></span> ·
+                    <span class="text-fg" x-num.pct="g.tier.active_ratio"></span>%
                   </span>
                 </div>
-                <!-- 紧凑模式（窄卡片）收起单核曲线，每簇改给一条汇总曲线 -->
+                <!-- 紧凑模式收起单核曲线，每簇改给一条汇总曲线 -->
                 <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mb-2 h-6 w-full overflow-visible text-(--c)" x-show="coreCompact">
-                  <path :d="corePaths[tierKey(tier)]?.area" fill="currentColor" opacity="0.16" />
-                  <path :d="corePaths[tierKey(tier)]?.line" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                  <path :d="corePaths[tierKey(g.tier)]?.area" fill="currentColor" opacity="0.16" />
+                  <path :d="corePaths[tierKey(g.tier)]?.line" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
                 </svg>
-                <div class="grid gap-2" :style="`grid-template-columns: repeat(${coreCols(tier.cores.length)}, minmax(0, 1fr))`">
-                  <template x-for="core in tier.cores" :key="coreKey(tier, core)">
-                    <div
-                      class="core-cell"
-                      :class="[core.active_ratio > 0.6 && 'is-hot', coreCompact && 'is-compact']"
-                      :title="`${coreName(tier, core)} · ${core.freq_mhz} MHz · ${Math.round(core.active_ratio * 100)}%`"
-                    >
-                      <div class="flex items-baseline justify-between gap-1">
-                        <span class="num text-[10px] font-medium text-faint" x-text="coreName(tier, core)"></span>
-                        <span class="num text-sm font-semibold"><span x-num.pct="core.active_ratio"></span><span class="text-[10px] font-normal text-muted">%</span></span>
+                <div class="flex flex-1 flex-col gap-1.5">
+                  <template x-for="row in g.rows" :key="row.key">
+                    <div class="flex flex-1 gap-1.5">
+                      <span class="num grid w-6 shrink-0 place-items-center text-[10px] text-muted" x-show="multiDie" x-text="row.label"></span>
+                      <div class="grid min-w-0 flex-1 gap-1.5" :style="g.grid">
+                        <template x-for="core in row.cores" :key="coreKey(g.tier, core)">
+                          <div class="core-cell flex flex-col" :class="coreCompact && 'is-compact'" :style="`background: ${coreHeat(core.active_ratio)}`" :title="coreTitle(g.tier, core)">
+                            <div class="flex items-baseline justify-between gap-1">
+                              <span class="num text-[10px] font-medium text-muted" x-text="coreName(g.tier, core)"></span>
+                              <span class="num text-sm font-semibold"><span x-num.pct="core.active_ratio"></span><span class="text-[10px] font-normal text-muted">%</span></span>
+                            </div>
+                            <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mt-1.5 min-h-12 w-full flex-1 overflow-visible text-(--c)" x-show="!coreCompact">
+                              <path :d="corePaths[coreKey(g.tier, core)]?.area" fill="currentColor" opacity="0.18" />
+                              <path :d="corePaths[coreKey(g.tier, core)]?.line" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                            </svg>
+                            <div class="h-1 overflow-hidden rounded-full bg-track" :class="coreCompact ? 'mt-1.5' : 'mt-2'">
+                              <span class="block h-full rounded-full bg-(--c) opacity-75 transition-transform duration-700 ease-out" :style="`transform: translateX(${(freqRatio(g.tier.label, core.freq_mhz) - 1) * 100}%)`"></span>
+                            </div>
+                            <div class="num mt-1 text-[10px] text-muted" x-show="!coreCompact"><span x-num.ghz="core.freq_mhz"></span> GHz</div>
+                          </div>
+                        </template>
                       </div>
-                      <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mt-1.5 h-12 w-full overflow-visible text-(--c)" x-show="!coreCompact">
-                        <path :d="corePaths[coreKey(tier, core)]?.area" fill="currentColor" opacity="0.16" />
-                        <path :d="corePaths[coreKey(tier, core)]?.line" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
-                      </svg>
-                      <div class="h-1 overflow-hidden rounded-full bg-track" :class="coreCompact ? 'mt-1.5' : 'mt-2'">
-                        <span class="block h-full rounded-full bg-(--c) opacity-70 transition-transform duration-700 ease-out" :style="`transform: translateX(${(freqRatio(tier.label, core.freq_mhz) - 1) * 100}%)`"></span>
-                      </div>
-                      <div class="num mt-1 text-[10px] text-faint" x-show="!coreCompact"><span x-num.ghz="core.freq_mhz"></span> GHz</div>
                     </div>
                   </template>
                 </div>

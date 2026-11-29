@@ -142,7 +142,7 @@ Run it every 5 minutes with `crontab -e`:
 
 ## Compatibility
 
-Supports all Apple Silicon chips (M1–M4, including Pro / Max / Ultra). Intel Macs are not supported. CPU core cards are laid out dynamically based on the core clusters reported by macmon; on Ultra chips, cores of the two dies are labeled `D0·` / `D1·`.
+Supports all Apple Silicon chips (M1–M4, including Pro / Max / Ultra). Intel Macs are not supported. The CPU core card adapts to the clusters, core counts and card width reported by macmon: clusters sit side by side when they fit and wrap cluster by cluster when they don't. Above 20 cores (Ultra) it switches to a compact heat grid spanning the full row, with each die on its own row labeled `D0` / `D1`.
 
 > Ultra and three-cluster chips have only been tested with simulated data, not on real hardware. Bug reports are welcome.
 

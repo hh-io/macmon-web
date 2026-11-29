@@ -146,22 +146,22 @@
     transform-origin: left;
     transition: transform 0.8s cubic-bezier(0.22, 1, 0.36, 1);
   }
+  /* 底色由模板按占用内联（coreHeat）；不加 background-color 过渡：每秒都在变，过渡会让所有格子逐帧重绘 */
   .core-cell {
     border: 1px solid var(--line);
-    background: color-mix(in oklab, var(--surface-hi), transparent 40%);
-    border-radius: 0.875rem;
-    padding: 0.625rem 0.75rem 0.625rem;
-    transition: border-color 0.5s, box-shadow 0.5s, background-color 0.5s;
+    border-radius: 0.75rem;
+    padding: 0.5rem 0.5rem 0.4375rem;
   }
   .core-cell.is-compact {
     border-radius: 0.625rem;
-    padding: 0.4375rem 0.5rem 0.5rem;
+    padding: 0.375rem 0.4375rem;
   }
-  /* 繁忙核心：边框和光晕染上所在簇的颜色 */
-  .core-cell.is-hot {
-    border-color: color-mix(in oklab, var(--c), transparent 45%);
-    background: color-mix(in oklab, var(--c), transparent 92%);
-    box-shadow: 0 0 22px -8px var(--c);
+  /* 与 coreHeat 的取值范围一致：3% 到 38% */
+  .core-heat-legend {
+    width: 3.5rem;
+    height: 0.5rem;
+    border-radius: 3px;
+    background: linear-gradient(90deg, color-mix(in oklab, var(--cpu) 3%, transparent), color-mix(in oklab, var(--cpu) 38%, transparent));
   }
   .tool-btn {
     display: grid;
