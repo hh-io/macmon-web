@@ -43,12 +43,11 @@ const I18N = {
     "status.paused": "已暂停",
     "status.error": "错误",
     sysPower: "整机功耗",
-    usage5m: "利用率 · 最近 5 分钟",
     powerBreakdown: "功耗构成",
     chip: "芯片",
     adapter: "适配器",
-    sysOverChip: "整机 / 芯片",
-    min5: "5 分钟",
+    system: "整机",
+    sysOverChip: "整机 ─ 芯片 ┄",
     cpuCores: "CPU 核心",
     nCores: (n) => `${n} 核`,
     "tier.E": "能效核心",
@@ -57,13 +56,14 @@ const I18N = {
     "tier._": "CPU 核心",
     tierOther: (l) => `${l} 核心`,
     memory: "内存",
-    used: "已用",
     memPressure: "内存压力",
     pressure: (p) => `压力 ${p}%`,
     pressureLevels: ["正常", "警告", "严重"],
     notInUse: "未使用",
     gpuMem: "GPU 内存 · 使用 / 分配",
     temperature: "温度",
+    tempAvg: (v) => `5 分钟均值 ${v} °C`,
+    tempDelta: (min, d) => `较 ${min} 分钟前 ${d} °C`,
     other: "其余",
     chipOther: "芯片其他",
     offChip: "芯片外",
@@ -124,12 +124,11 @@ const I18N = {
     "status.paused": "Paused",
     "status.error": "Error",
     sysPower: "System Power",
-    usage5m: "Usage · Last 5 min",
     powerBreakdown: "Power Breakdown",
     chip: "chip",
     adapter: "Adapter",
-    sysOverChip: "System / Chip",
-    min5: "5 min",
+    system: "system",
+    sysOverChip: "System ─ Chip ┄",
     cpuCores: "CPU Cores",
     nCores: (n) => `${n} ${n === 1 ? "core" : "cores"}`,
     "tier.E": "Efficiency Cores",
@@ -138,13 +137,14 @@ const I18N = {
     "tier._": "CPU Cores",
     tierOther: (l) => `${l} Cores`,
     memory: "Memory",
-    used: "Used",
     memPressure: "Memory Pressure",
     pressure: (p) => `Pressure ${p}%`,
     pressureLevels: ["Normal", "Warning", "Critical"],
     notInUse: "Not in use",
     gpuMem: "GPU Memory · In use / Allocated",
     temperature: "Temperature",
+    tempAvg: (v) => `5-min avg ${v} °C`,
+    tempDelta: (min, d) => `${d} °C vs ${min} min ago`,
     other: "Other",
     chipOther: "Chip other",
     offChip: "Off-chip",
@@ -236,6 +236,8 @@ const hist = {
   t: [],
   cpu: [],
   gpu: [],
+  mem: [],
+  temp: [],
   chip: [],
   sys: [],
   netIn: [],
@@ -262,8 +264,22 @@ function corePath(values) {
 // Ultra 芯片有两个 die，macmon 的 core_id 在每个 die 内都从 0 开始，所以 key 必须带上 die_id。
 const coreKey = (tier, core) => `${tier.label}-${core.die_id ?? 0}-${core.core_id}`;
 
-// 每行最少能放下的单核卡片宽度（5.5rem 加上 gap）。
+// 每簇汇总利用率的历史与单核共用一个 Map，key 加前缀和单核区分。
+const tierKey = (tier) => `tier-${tier.label}`;
+
+// 每行最少能放下的单核卡片宽度（5.5rem 加上 gap）；紧凑模式不画曲线，格子可以更窄。
 const CORE_CELL_MIN_PX = 96;
+const CORE_CELL_COMPACT_PX = 72;
+// CPU 卡片内容宽度低于这个值（手机）时切到紧凑模式：每个核都画曲线会让卡片很高。
+const CORE_COMPACT_BELOW_PX = 480;
+
+function pushCorePoint(key, v, paths) {
+  let arr = coreHist.get(key);
+  if (!arr) coreHist.set(key, (arr = []));
+  arr.push(v);
+  if (arr.length > CORE_POINTS) arr.shift();
+  paths[key] = corePath(arr);
+}
 
 function updateCorePaths(m) {
   // 迷你图没有断点表示法，断档（页面隐藏、断线）后直接重新开始，避免把相隔很久的两段画成相邻点。
@@ -272,14 +288,8 @@ function updateCorePaths(m) {
   coreLastT = t;
   const paths = {};
   for (const tier of m.cpu_tiers ?? []) {
-    for (const core of tier.cores) {
-      const key = coreKey(tier, core);
-      let arr = coreHist.get(key);
-      if (!arr) coreHist.set(key, (arr = []));
-      arr.push(core.active_ratio);
-      if (arr.length > CORE_POINTS) arr.shift();
-      paths[key] = corePath(arr);
-    }
+    pushCorePoint(tierKey(tier), tier.active_ratio, paths);
+    for (const core of tier.cores) pushCorePoint(coreKey(tier, core), core.active_ratio, paths);
   }
   return paths;
 }
@@ -293,6 +303,8 @@ function pushHistory(m) {
   hist.t.push(t);
   hist.cpu.push(m.cpu_active_ratio * 100);
   hist.gpu.push(m.gpu_active_ratio * 100);
+  hist.mem.push(m.memory?.ram_total > 0 ? (m.memory.ram_usage / m.memory.ram_total) * 100 : null);
+  hist.temp.push(m.temp?.cpu_temp_avg ?? null);
   hist.chip.push(m.chip_power);
   hist.sys.push(m.sys_power);
   hist.netIn.push(m.net_in);
@@ -362,8 +374,9 @@ function makeChart(el, { series, data, axes = false, range }) {
       ...series.map((s) => {
         const color = cssVar(s.color);
         return {
-          stroke: color,
+          stroke: s.alpha ? withAlpha(color, s.alpha) : color,
           width: s.width ?? 2,
+          dash: s.dash,
           fill: s.fill ? gradientFill(color, s.fill) : undefined,
           points: { show: false },
           paths: uPlot.paths.spline(),
@@ -389,8 +402,8 @@ function mountChart(el, opts, data) {
   charts.push({ u, ro, data });
 }
 
-// 镜像图：A 在中轴上方、B 取负画在下方，两半各用一个 scale 独立缩放。
-// 下载常比上传大一两个数量级，共用刻度时上传会被压成贴着中轴的一条线；绝对大小看卡片上的数字和峰值标签。
+// 镜像图：第一组在中轴上方、第二组取负画在下方，两半各用一个 scale 独立缩放。
+// 下载常比上传大一两个数量级，共用刻度时上传会被压成贴着中轴的一条线；绝对大小看卡片上的数字和峰值。
 function makeMirrorChart(el, { colors, floor, data }) {
   const line = cssVar("line");
   const half = (key, color, below) => {
@@ -472,6 +485,33 @@ function ioWindowStats() {
   return out;
 }
 
+// 指标卡和顶栏用到的窗口统计：峰值、温度均值和窗口首尾的变化。
+function kpiWindowStats() {
+  const out = {};
+  for (const k of ["cpu", "gpu", "mem", "temp", "sys"]) {
+    const v = hist[k];
+    let peak = null;
+    let sum = 0;
+    let n = 0;
+    let first = null;
+    let firstT = null;
+    let last = null;
+    for (let i = 0; i < v.length; i++) {
+      if (v[i] == null) continue;
+      if (peak == null || v[i] > peak) peak = v[i];
+      sum += v[i];
+      n++;
+      if (first == null) {
+        first = v[i];
+        firstT = hist.t[i];
+      }
+      last = v[i];
+    }
+    out[k] = n ? { peak, avg: sum / n, delta: last - first, span: hist.t[hist.t.length - 1] - firstT } : null;
+  }
+  return out;
+}
+
 // 稀疏线 y 轴从 0 开始，并留出一点顶部空间；全 0 时给个最小值，避免一条贴底的线乱跳。
 const sparkRange = (floor) => (_, _min, max) => [0, Math.max((max ?? 0) * 1.2, floor)];
 
@@ -482,32 +522,39 @@ function buildCharts(root) {
   }
   charts.length = 0;
 
-  makeChart(root.querySelector("[x-ref=usageChart]"), {
-    axes: true,
-    range: [0, 100],
-    series: [
-      { color: "cpu", fill: 0.28 },
-      { color: "gpu", fill: 0.22 },
-    ],
-    data: () => [hist.t, hist.cpu, hist.gpu],
-  });
+  // 整机实线、芯片虚线，同一个颜色：和旁边的整机功耗大数字是一回事，不再用灰色画整机。
   makeChart(root.querySelector("[x-ref=powerChart]"), {
     range: sparkRange(1),
     series: [
-      { color: "sys", fill: 0.18, width: 1.5 },
-      { color: "power", fill: 0.3, width: 1.5 },
+      { color: "power", fill: 0.22, width: 1.5 },
+      { color: "power", width: 1.25, dash: [3, 3], alpha: 0.6 },
     ],
     data: () => [hist.t, hist.sys, hist.chip],
   });
+  // 温度量程固定在常见区间：按数据自适应会把 1 °C 的波动放大成满屏起伏，和利用率曲线的读法不一致。
+  const kpis = [
+    ["cpu", "cpu", [0, 100]],
+    ["gpu", "gpu", [0, 100]],
+    ["mem", "mem", [0, 100]],
+    ["temp", "temp", (_, _min, max) => [30, Math.max(100, max ?? 0)]],
+  ];
+  for (const [key, color, range] of kpis) {
+    makeChart(root.querySelector(`[data-spark=kpi-${key}]`), {
+      range,
+      series: [{ color, fill: 0.25, width: 1.5 }],
+      data: () => [hist.t, hist[key]],
+    });
+  }
+  // 上半区放上传 / 写入（发出），下半区放下载 / 读取（接收），和 ↑ ↓ 箭头的习惯含义一致。
   makeMirrorChart(root.querySelector("[data-spark=net]"), {
-    colors: ["cpu", "ane"],
+    colors: ["ane", "cpu"],
     floor: 1024,
-    data: () => [hist.t, hist.netIn, hist.netOut],
+    data: () => [hist.t, hist.netOut, hist.netIn],
   });
   makeMirrorChart(root.querySelector("[data-spark=disk]"), {
-    colors: ["mem", "power"],
+    colors: ["power", "mem"],
     floor: 1024,
-    data: () => [hist.t, hist.diskR, hist.diskW],
+    data: () => [hist.t, hist.diskW, hist.diskR],
   });
 }
 
@@ -1068,6 +1115,7 @@ document.addEventListener("alpine:init", () => {
       soc: null,
       corePaths: {},
       ioStats: {},
+      kpiStats: {},
       coreGridW: 0,
       multiDie: false,
       status: "connecting",
@@ -1486,6 +1534,7 @@ document.addEventListener("alpine:init", () => {
         this.error = "";
         pushHistory(rest);
         this.ioStats = ioWindowStats();
+        this.kpiStats = kpiWindowStats();
         refreshCharts();
       },
 
@@ -1504,6 +1553,11 @@ document.addEventListener("alpine:init", () => {
       },
 
       coreKey,
+      tierKey,
+
+      get coreCompact() {
+        return this.coreGridW > 0 && this.coreGridW < CORE_COMPACT_BELOW_PX;
+      },
 
       coreName(tier, core) {
         const label = tier.label === "_" ? "C" : tier.label;
@@ -1512,7 +1566,7 @@ document.addEventListener("alpine:init", () => {
 
       // 让各行核心数尽量相等：例如 12 核在一行放不下时排成 6+6，而不是 8+4。
       coreCols(n) {
-        const perRow = Math.max(1, Math.floor((this.coreGridW + 8) / CORE_CELL_MIN_PX));
+        const perRow = Math.max(1, Math.floor((this.coreGridW + 8) / (this.coreCompact ? CORE_CELL_COMPACT_PX : CORE_CELL_MIN_PX)));
         const rows = Math.ceil(n / perRow);
         return Math.max(1, Math.ceil(n / rows));
       },
@@ -1568,6 +1622,17 @@ document.addEventListener("alpine:init", () => {
         const tiers = m?.cpu_tiers ?? [];
         const memRatio = mem ? this.ratio(mem.ram_usage, mem.ram_total) : null;
         const watts = (v) => (v == null ? "— W" : `${FMT.w(v)} W`);
+        const st = this.kpiStats;
+        const peak = (s, fmt, unit) => `${this.t("peak")} ${s ? fmt(s.peak) : "—"}${unit}`;
+        const pctPeak = (s) => peak(s, FMT.int, "%");
+        const temp = st.temp;
+        // 各传感器温度和风扇在散热卡里，这里只给历史视角：均值和窗口内的升降。窗口不足半分钟时变化量没有意义。
+        const tempLines = temp
+          ? [
+              this.t("tempAvg", FMT.temp(temp.avg)),
+              temp.span >= 30 ? this.t("tempDelta", Math.max(1, Math.round(temp.span / 60)), `${temp.delta >= 0 ? "+" : "−"}${FMT.temp(Math.abs(temp.delta))}`) : "",
+            ]
+          : ["—"];
         return [
           {
             key: "cpu",
@@ -1576,7 +1641,8 @@ document.addEventListener("alpine:init", () => {
             value: m?.cpu_active_ratio,
             display: m ? m.cpu_active_ratio * 100 : null,
             unit: "%",
-            lines: [...tiers.map((t) => `${t.label} ${t.freq_mhz} MHz`), watts(m?.cpu_power)],
+            peak: pctPeak(st.cpu),
+            lines: [tiers.length ? `${tiers.map((t) => `${t.label} ${t.freq_mhz}`).join(" · ")} MHz` : "— MHz", watts(m?.cpu_power)],
           },
           {
             key: "gpu",
@@ -1585,6 +1651,7 @@ document.addEventListener("alpine:init", () => {
             value: m?.gpu_active_ratio,
             display: m ? m.gpu_active_ratio * 100 : null,
             unit: "%",
+            peak: pctPeak(st.gpu),
             lines: [m ? `${m.gpu_freq_mhz} MHz` : "— MHz", watts(m?.gpu_power)],
           },
           {
@@ -1594,6 +1661,7 @@ document.addEventListener("alpine:init", () => {
             value: memRatio,
             display: memRatio == null ? null : memRatio * 100,
             unit: "%",
+            peak: pctPeak(st.mem),
             lines: mem
               ? [`${FMT.gb(mem.ram_usage)} / ${FMT.gb(mem.ram_total)} GB`, mem.pressure_percent != null ? this.t("pressure", mem.pressure_percent) : ""]
               : ["—"],
@@ -1605,12 +1673,15 @@ document.addEventListener("alpine:init", () => {
             value: m?.temp.cpu_temp_avg != null ? m.temp.cpu_temp_avg / 110 : 0,
             display: m?.temp.cpu_temp_avg,
             unit: "°C",
-            lines: [
-              m?.temp.cpu_temp_avg != null ? `CPU ${FMT.temp(m.temp.cpu_temp_avg)} °C` : "CPU —",
-              m?.temp.gpu_temp_avg != null ? `GPU ${FMT.temp(m.temp.gpu_temp_avg)} °C` : "GPU —",
-            ],
+            peak: peak(temp, FMT.int, " °C"),
+            lines: tempLines,
           },
         ];
+      },
+
+      get sysPeakText() {
+        const s = this.kpiStats.sys;
+        return `${this.t("peak")} ${s ? FMT.w(s.peak) : "—"} W`;
       },
 
       get powerParts() {

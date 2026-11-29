@@ -28,17 +28,7 @@
   <body class="font-sans" x-data="dash">
     <main class="mx-auto max-w-7xl space-y-4 px-4 py-6 sm:px-6 sm:py-10">
       <!-- 顶栏 -->
-      <header class="card flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between" style="--i: 0">
-        <div class="absolute top-4 right-4 flex gap-1.5">
-          <button type="button" class="tool-btn num text-[11px] font-semibold" @click="toggleLang" :title="t('switchLang')" :aria-label="t('switchLang')" x-text="lang === 'zh' ? 'EN' : '中'"></button>
-          <button type="button" class="tool-btn" @click="cycleTheme" :title="t(`theme.${theme}`)" :aria-label="t(`theme.${theme}`)">
-            <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <g x-show="theme === 'system'"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></g>
-              <g x-show="theme === 'light'"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" /></g>
-              <g x-show="theme === 'dark'"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></g>
-            </svg>
-          </button>
-        </div>
+      <header class="card flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between sm:gap-8" style="--i: 0">
         <div class="min-w-0">
           <div class="flex items-center gap-3 pr-20">
             <span class="label">macmon</span>
@@ -58,104 +48,86 @@
             </template>
           </p>
         </div>
-        <div class="flex items-end gap-6 sm:text-right">
-          <div>
+        <!-- 手机上整机功耗和走势并成一行放在分隔线下；sm 起靠右对齐，走势在左、大数字在右 -->
+        <div class="flex items-end gap-4 border-t border-line pt-4 sm:gap-7 sm:border-0 sm:pt-0">
+          <div class="shrink-0 sm:order-2 sm:text-right">
             <div class="label" x-text="t('sysPower')"></div>
             <div class="mt-1 flex items-baseline gap-1 sm:justify-end">
               <span class="num text-4xl font-semibold text-power sm:text-5xl" x-num.w="m?.sys_power"></span>
               <span class="text-lg text-muted">W</span>
             </div>
           </div>
+          <div class="min-w-0 flex-1 sm:order-1 sm:w-52 sm:flex-none">
+            <div x-ref="powerChart" class="chart h-11 w-full"></div>
+            <div class="num mt-1 flex justify-between gap-2 text-[10px] text-faint">
+              <span x-text="t('sysOverChip')"></span>
+              <span x-text="sysPeakText"></span>
+            </div>
+          </div>
+          <!-- 手机上贴在卡片右上角；sm 起放回这一行末尾，不和右侧的大数字重叠 -->
+          <div class="absolute top-4 right-4 flex gap-1.5 sm:static sm:order-3 sm:self-start">
+            <button type="button" class="tool-btn num text-[11px] font-semibold" @click="toggleLang" :title="t('switchLang')" :aria-label="t('switchLang')" x-text="lang === 'zh' ? 'EN' : '中'"></button>
+            <button type="button" class="tool-btn" @click="cycleTheme" :title="t(`theme.${theme}`)" :aria-label="t(`theme.${theme}`)">
+              <svg viewBox="0 0 24 24" class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <g x-show="theme === 'system'"><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></g>
+                <g x-show="theme === 'light'"><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" /></g>
+                <g x-show="theme === 'dark'"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" /></g>
+              </svg>
+            </button>
+          </div>
         </div>
       </header>
 
-      <!-- 环形仪表 -->
+      <!-- 指标卡：环形是当前值，贴底曲线是最近 5 分钟，替代原来单独的利用率大图 -->
       <section class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <template x-for="(g, idx) in gauges" :key="g.key">
-          <div class="card flex flex-col items-center gap-3 text-center sm:flex-row sm:gap-4 sm:text-left" :style="`--i: ${idx + 1}`">
-            <div class="relative h-24 w-24 shrink-0 sm:h-28 sm:w-28" :style="`color: var(--${g.color})`">
-              <svg viewBox="0 0 100 100" class="h-full w-full -rotate-90">
-                <circle cx="50" cy="50" r="42" fill="none" stroke-width="8" class="ring-track" />
-                <circle
-                  cx="50" cy="50" r="42" fill="none" stroke-width="8" stroke-linecap="round"
-                  class="ring-bar" stroke="currentColor"
-                  stroke-dasharray="263.894"
-                  :stroke-dashoffset="263.894 * (1 - clamp01(g.value))"
-                />
-              </svg>
-              <div class="absolute inset-0 grid place-items-center">
-                <div class="flex items-baseline">
-                  <span class="num text-2xl font-semibold text-fg sm:text-3xl" x-num.int="g.display"></span>
-                  <span class="text-xs text-muted" x-text="g.unit"></span>
+          <div class="card flex flex-col overflow-hidden p-4 sm:p-5" :style="`--i: ${idx + 1}`">
+            <!-- 手机上环形和标题一行、明细换到下一行；sm 起环形占两行，标题和明细叠在右边 -->
+            <div class="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2.5 sm:gap-x-4 sm:gap-y-1">
+              <div class="relative h-14 w-14 shrink-0 sm:row-span-2 sm:h-20 sm:w-20" :style="`color: var(--${g.color})`">
+                <svg viewBox="0 0 100 100" class="h-full w-full -rotate-90">
+                  <circle cx="50" cy="50" r="42" fill="none" stroke-width="8" class="ring-track" />
+                  <circle
+                    cx="50" cy="50" r="42" fill="none" stroke-width="8" stroke-linecap="round"
+                    class="ring-bar" stroke="currentColor"
+                    stroke-dasharray="263.894"
+                    :stroke-dashoffset="263.894 * (1 - clamp01(g.value))"
+                  />
+                </svg>
+                <div class="absolute inset-0 grid place-items-center">
+                  <div class="flex items-baseline">
+                    <span class="num text-lg font-semibold text-fg sm:text-2xl" x-num.int="g.display"></span>
+                    <span class="text-[10px] text-muted sm:text-xs" x-text="g.unit"></span>
+                  </div>
                 </div>
               </div>
+              <div class="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2 sm:self-end">
+                <div class="label truncate" x-text="g.label"></div>
+                <div class="num text-[10px] whitespace-nowrap text-faint" x-text="g.peak"></div>
+              </div>
+              <div class="col-span-2 min-w-0 space-y-0.5 sm:col-span-1 sm:self-start">
+                <template x-for="(line, li) in g.lines" :key="li">
+                  <div class="num truncate text-[11px] text-muted sm:text-xs" x-text="line"></div>
+                </template>
+              </div>
             </div>
-            <div class="w-full min-w-0 space-y-1 sm:w-auto">
-              <div class="label" x-text="g.label"></div>
-              <template x-for="(line, li) in g.lines" :key="li">
-                <div class="num truncate text-xs text-muted sm:text-sm" x-text="line"></div>
-              </template>
+            <!-- 内边距放在外层：uPlot 按容器 clientHeight（含 padding）定画布高度，padding 写在图表容器上会被裁掉一截 -->
+            <div class="-mx-4 mt-auto -mb-4 pt-3 sm:-mx-5 sm:-mb-5">
+              <div class="chart h-8 w-full sm:h-11" :data-spark="`kpi-${g.key}`"></div>
             </div>
           </div>
         </template>
       </section>
 
-      <!-- 利用率趋势 + 功耗构成 -->
-      <section class="grid gap-4 lg:grid-cols-3">
-        <div class="card flex flex-col lg:col-span-2" style="--i: 5">
-          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div class="label" x-text="t('usage5m')"></div>
-            <div class="flex gap-4 text-xs">
-              <span class="flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-cpu"></i>CPU <b class="num text-fg" x-num.pct="m?.cpu_active_ratio"></b></span>
-              <span class="flex items-center gap-1.5"><i class="h-2 w-2 rounded-full bg-gpu"></i>GPU <b class="num text-fg" x-num.pct="m?.gpu_active_ratio"></b></span>
-            </div>
-          </div>
-          <div x-ref="usageChart" class="chart min-h-56 w-full flex-1"></div>
-        </div>
-
-        <div class="card flex flex-col" style="--i: 6">
-          <div class="label" x-text="t('powerBreakdown')"></div>
-          <div class="mt-3 flex items-baseline justify-between">
-            <div>
-              <span class="num text-3xl font-semibold" x-num.w="m?.chip_power"></span>
-              <span class="text-sm text-muted" x-text="`W ${t('chip')}`"></span>
-            </div>
-            <div class="text-right text-xs text-muted" x-show="m?.dc_in_power != null">
-              <span x-text="t('adapter')"></span> <span class="num text-fg" x-num.w="m?.dc_in_power"></span> W
-            </div>
-          </div>
-          <div class="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-track">
-            <template x-for="p in powerParts" :key="p.key">
-              <span
-                class="h-full transition-[width] duration-700 ease-out first:rounded-l-full"
-                :style="`width: ${p.share * 100}%; background: ${p.bg}`"
-              ></span>
-            </template>
-          </div>
-          <ul class="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-            <template x-for="p in powerParts" :key="p.key">
-              <li class="flex items-center justify-between gap-1">
-                <span class="flex min-w-0 items-center gap-2 text-muted"><i class="h-2 w-2 shrink-0 rounded-full" :style="`background: ${p.bg}`"></i><span class="truncate" x-text="p.label"></span></span>
-                <span class="num shrink-0 whitespace-nowrap"><span x-num.w="p.value"></span> <span class="text-faint">W</span></span>
-              </li>
-            </template>
-          </ul>
-          <div class="mt-auto pt-4">
-            <div class="mb-1 flex justify-between text-xs text-faint"><span x-text="t('sysOverChip')"></span><span x-text="t('min5')"></span></div>
-            <div x-ref="powerChart" class="chart h-16 w-full"></div>
-          </div>
-        </div>
-      </section>
-
-      <!-- CPU 核心 + 内存 -->
-      <section class="grid gap-4 lg:grid-cols-3">
-        <!-- 核心很多（Ultra）时 CPU 卡片会很高，并排会把内存卡片拉出大片空白，改为两张卡片各占整行 -->
-        <div class="card" :class="manyCores ? 'lg:col-span-3' : 'lg:col-span-2'" style="--i: 7" x-ref="coreCard">
+      <!-- CPU 核心（3 列）+ 功耗构成（1 列）：和上下两行共用 4 列网格，卡片边线对齐 -->
+      <section class="grid gap-4 lg:grid-cols-4">
+        <!-- 核心很多（Ultra）时 CPU 卡片会很高，并排会把功耗卡片拉出大片空白，改为两张卡片各占整行 -->
+        <div class="card" :class="manyCores ? 'lg:col-span-4' : 'lg:col-span-3'" style="--i: 5" x-ref="coreCard">
           <div class="label" x-text="t('cpuCores')"></div>
           <div class="mt-4 space-y-5">
             <template x-for="(tier, ti) in (m?.cpu_tiers ?? [])" :key="ti">
-              <div>
-                <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 text-sm" :style="`--c: var(--${tierColor(ti, m.cpu_tiers.length)})`">
+              <div :style="`--c: var(--${tierColor(ti, m.cpu_tiers.length)})`">
+                <div class="mb-2.5 flex flex-wrap items-baseline justify-between gap-x-3 text-sm">
                   <span class="flex items-center gap-2 font-medium">
                     <i class="h-2.5 w-2.5 rounded-[3px] bg-(--c)"></i>
                     <span class="text-(--c)" x-text="tierName(tier.label)"></span>
@@ -166,26 +138,30 @@
                     <span class="text-fg" x-num.pct="tier.active_ratio"></span>%
                   </span>
                 </div>
+                <!-- 紧凑模式（窄卡片）收起单核曲线，每簇改给一条汇总曲线 -->
+                <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mb-2 h-6 w-full overflow-visible text-(--c)" x-show="coreCompact">
+                  <path :d="corePaths[tierKey(tier)]?.area" fill="currentColor" opacity="0.16" />
+                  <path :d="corePaths[tierKey(tier)]?.line" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                </svg>
                 <div class="grid gap-2" :style="`grid-template-columns: repeat(${coreCols(tier.cores.length)}, minmax(0, 1fr))`">
                   <template x-for="core in tier.cores" :key="coreKey(tier, core)">
                     <div
                       class="core-cell"
-                      :class="core.active_ratio > 0.6 && 'is-hot'"
-                      :style="`--c: var(--${tierColor(ti, m.cpu_tiers.length)})`"
+                      :class="[core.active_ratio > 0.6 && 'is-hot', coreCompact && 'is-compact']"
                       :title="`${coreName(tier, core)} · ${core.freq_mhz} MHz · ${Math.round(core.active_ratio * 100)}%`"
                     >
-                      <div class="flex items-baseline justify-between">
+                      <div class="flex items-baseline justify-between gap-1">
                         <span class="num text-[10px] font-medium text-faint" x-text="coreName(tier, core)"></span>
                         <span class="num text-sm font-semibold"><span x-num.pct="core.active_ratio"></span><span class="text-[10px] font-normal text-muted">%</span></span>
                       </div>
-                      <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mt-1.5 h-12 w-full overflow-visible text-(--c)">
+                      <svg viewBox="0 0 60 32" preserveAspectRatio="none" class="mt-1.5 h-12 w-full overflow-visible text-(--c)" x-show="!coreCompact">
                         <path :d="corePaths[coreKey(tier, core)]?.area" fill="currentColor" opacity="0.16" />
                         <path :d="corePaths[coreKey(tier, core)]?.line" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
                       </svg>
-                      <div class="mt-2 h-1 overflow-hidden rounded-full bg-track">
+                      <div class="h-1 overflow-hidden rounded-full bg-track" :class="coreCompact ? 'mt-1.5' : 'mt-2'">
                         <span class="block h-full rounded-full bg-(--c) opacity-70 transition-transform duration-700 ease-out" :style="`transform: translateX(${(freqRatio(tier.label, core.freq_mhz) - 1) * 100}%)`"></span>
                       </div>
-                      <div class="num mt-1 text-[10px] text-faint"><span x-num.ghz="core.freq_mhz"></span> GHz</div>
+                      <div class="num mt-1 text-[10px] text-faint" x-show="!coreCompact"><span x-num.ghz="core.freq_mhz"></span> GHz</div>
                     </div>
                   </template>
                 </div>
@@ -194,18 +170,55 @@
           </div>
         </div>
 
-        <div class="card space-y-4" :class="manyCores && 'lg:col-span-3 lg:grid lg:grid-cols-4 lg:gap-x-6 lg:gap-y-4 lg:space-y-0'" style="--i: 8">
-          <div class="label lg:col-span-4" x-text="t('memory')"></div>
-          <div>
-            <div class="mb-1.5 flex justify-between text-sm">
-              <span class="text-muted" x-text="t('used')"></span>
-              <span class="num"><span x-num.gb="m?.memory.ram_usage"></span> / <span x-num.gb="m?.memory.ram_total"></span> GB</span>
+        <div class="card flex flex-col" :class="manyCores && 'lg:col-span-4'" style="--i: 6">
+          <div class="flex items-baseline justify-between gap-3">
+            <div class="label" x-text="t('powerBreakdown')"></div>
+            <div class="text-right text-xs text-muted" x-show="m?.dc_in_power != null">
+              <span x-text="t('adapter')"></span> <span class="num text-fg" x-num.w="m?.dc_in_power"></span> W
             </div>
-            <div class="bar"><span class="bg-mem" :style="`transform: translateX(${(ratio(m?.memory.ram_usage, m?.memory.ram_total) - 1) * 100}%)`"></span></div>
+          </div>
+          <div class="mt-3 flex flex-wrap items-baseline gap-x-1.5">
+            <span class="num text-3xl font-semibold" x-num.w="m?.chip_power"></span>
+            <span class="text-sm text-muted" x-text="`W ${t('chip')}`"></span>
+            <span class="text-sm text-faint">/</span>
+            <span class="num text-base font-semibold text-power" x-num.w="m?.sys_power"></span>
+            <span class="text-sm text-muted" x-text="`W ${t('system')}`"></span>
+          </div>
+          <div class="mt-4 flex h-3 w-full overflow-hidden rounded-full bg-track">
+            <template x-for="p in powerParts" :key="p.key">
+              <span
+                class="h-full transition-[width] duration-700 ease-out first:rounded-l-full"
+                :style="`width: ${p.share * 100}%; background: ${p.bg}`"
+              ></span>
+            </template>
+          </div>
+          <!-- 每项一行并给出占比：百分比按整机算，和上面的比例条一一对应 -->
+          <ul class="mt-3 text-sm" :class="manyCores && 'lg:grid lg:grid-cols-3 lg:gap-x-8'">
+            <template x-for="p in powerParts" :key="p.key">
+              <li class="grid grid-cols-[0.5rem_minmax(0,1fr)_auto_2.75rem] items-center gap-2 border-t border-line py-1.5">
+                <i class="h-2 w-2 rounded-full" :style="`background: ${p.bg}`"></i>
+                <span class="truncate text-muted" x-text="p.label"></span>
+                <span class="num whitespace-nowrap"><span x-num.w="p.value"></span> <span class="text-faint">W</span></span>
+                <span class="num text-right text-xs text-faint" x-text="`${Math.round(p.share * 100)}%`"></span>
+              </li>
+            </template>
+          </ul>
+        </div>
+      </section>
+
+      <!-- 内存 / 网络 / 磁盘 / 散热：四张等高小卡，与上面两行同为 4 列 -->
+      <section class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <!-- 已用量在上面的内存指标卡里，这里只放压力、Swap 和 GPU 内存 -->
+        <div class="card space-y-4" style="--i: 7">
+          <div class="flex items-center justify-between gap-3">
+            <div class="label" x-text="t('memory')"></div>
+            <span class="flex items-center gap-1.5 text-xs" :style="`color: var(--${pressureColor})`" x-show="m?.memory.pressure_level != null">
+              <i class="h-1.5 w-1.5 rounded-full bg-current"></i><span x-text="pressureText"></span>
+            </span>
           </div>
           <div x-show="m?.memory.pressure_percent != null">
             <div class="mb-1.5 flex justify-between text-sm">
-              <span class="text-muted"><span x-text="t('memPressure')"></span> · <span x-text="pressureText"></span></span>
+              <span class="text-muted" x-text="t('memPressure')"></span>
               <span class="num"><span x-num.int="m?.memory.pressure_percent"></span>%</span>
             </div>
             <div class="bar"><span :style="`transform: translateX(${(clamp01((m?.memory.pressure_percent ?? 0) / 100) - 1) * 100}%); background: var(--${pressureColor})`"></span></div>
@@ -226,29 +239,25 @@
             <div class="bar"><span class="bg-gpu" :style="`transform: translateX(${(ratio(m?.gpu_mem_in_use, m?.gpu_mem_alloc) - 1) * 100}%)`"></span></div>
           </div>
         </div>
-      </section>
 
-      <!-- 网络 / 磁盘 / 散热 -->
-      <section class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
         <template x-for="(io, idx) in ioCards" :key="io.key">
-          <div class="card" :style="`--i: ${idx + 9}`" x-show="io.a != null">
+          <div class="card" :style="`--i: ${idx + 8}`" x-show="io.a != null">
             <div class="label" x-text="io.label"></div>
+            <!-- 峰值放在数字下面而不是叠在图上：曲线贴边画，峰值常出现在角上，会被标签压住 -->
             <div class="mt-3 grid grid-cols-2 gap-3">
-              <div>
+              <div class="min-w-0">
                 <div class="flex items-center gap-1.5 text-xs text-muted"><i class="h-2 w-2 rounded-full" :style="`background: var(--${io.colorA})`"></i><span x-text="io.nameA"></span></div>
                 <div class="num mt-1 text-xl font-semibold" x-num.rate="io.a"></div>
+                <div class="num mt-0.5 truncate text-[10px] text-faint" x-text="io.peakA"></div>
               </div>
-              <div>
+              <div class="min-w-0">
                 <div class="flex items-center gap-1.5 text-xs text-muted"><i class="h-2 w-2 rounded-full" :style="`background: var(--${io.colorB})`"></i><span x-text="io.nameB"></span></div>
                 <div class="num mt-1 text-xl font-semibold" x-num.rate="io.b"></div>
+                <div class="num mt-0.5 truncate text-[10px] text-faint" x-text="io.peakB"></div>
               </div>
             </div>
-            <!-- 上下两半各自缩放，峰值标签就是该半边的量级参照 -->
-            <div class="relative mt-3 h-20 w-full">
-              <div class="chart h-full w-full" :data-spark="io.key"></div>
-              <span class="num pointer-events-none absolute top-0 left-0 text-[10px] leading-none text-faint" x-text="io.peakA"></span>
-              <span class="num pointer-events-none absolute bottom-0 left-0 text-[10px] leading-none text-faint" x-text="io.peakB"></span>
-            </div>
+            <!-- 上半区是 B（上传 / 写入），下半区是 A（下载 / 读取），两半各自按峰值缩放 -->
+            <div class="chart mt-3 h-20 w-full" :data-spark="io.key"></div>
             <div class="mt-2 flex items-center justify-between gap-3 text-xs text-muted">
               <span x-text="t('windowTotal')"></span>
               <span class="num flex gap-3">
@@ -259,7 +268,7 @@
           </div>
         </template>
 
-        <div class="card space-y-4 md:col-span-2 lg:col-span-1" style="--i: 11">
+        <div class="card space-y-4" style="--i: 10">
           <div class="label" x-text="t('thermals')"></div>
           <!-- 不按 null 隐藏行：GPU 空闲断电时（如显示器熄屏）macmon 的 gpu_temp_avg 会是 null，隐藏会让卡片高度来回跳 -->
           <template x-for="tp in temps" :key="tp.key">
