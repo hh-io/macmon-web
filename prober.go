@@ -30,7 +30,9 @@ const (
 	probeCount   = 5
 	probeGap     = 200 * time.Millisecond
 	probeTimeout = 2 * time.Second
-	// 每轮最坏耗时 = 解析 + count*(timeout+gap)，间隔不能比它短，否则轮次会重叠。
+	// netstat / scutil / ipconfig 偶尔会卡在 configd 上（网络切换、睡眠唤醒时），不设上限整个探测循环就停了。
+	linkTimeout = 2 * time.Second
+	// 每轮最坏耗时 = 找网卡 + 解析 + count*(timeout+gap)，间隔不能比它短，否则轮次会重叠。
 	minProbeInterval = 15 * time.Second
 	compactEvery     = 24 * time.Hour
 )
@@ -182,17 +184,25 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 	var linkErr error
 	if slices.ContainsFunc(p.targets, func(t probeTarget) bool { return t.Mode == modeDirect }) {
 		// 每轮重新查：Wi-Fi 和有线切换、换网络后物理网卡和 DNS 都会变。
-		link, linkErr = findPhysLink(ctx)
+		lctx, cancel := context.WithTimeout(ctx, linkTimeout)
+		link, linkErr = findPhysLink(lctx)
+		cancel()
 		var msg string
 		if linkErr != nil {
 			msg = "err:" + linkErr.Error()
 		} else {
 			msg = link.name + "/" + link.dns
+			if link.rankErr != nil {
+				msg += "/rank:" + link.rankErr.Error()
+			}
 		}
 		if msg != p.lastLink {
-			if linkErr != nil {
+			switch {
+			case linkErr != nil:
 				slog.Warn("direct probes disabled: no physical link", "err", linkErr)
-			} else {
+			case link.rankErr != nil:
+				slog.Warn("direct probes use physical link in route-table order", "iface", link.name, "dns", link.dns, "err", link.rankErr)
+			default:
 				slog.Info("direct probes use physical link", "iface", link.name, "dns", link.dns)
 			}
 			p.lastLink = msg
@@ -341,6 +351,8 @@ type physLink struct {
 	name  string
 	index int
 	dns   string
+	// 有多块物理网卡却拿不到系统排名时非空，此时 name 是按路由表顺序挑的，可能不是用户想要的那块。
+	rankErr error
 }
 
 // findPhysLink 从路由表里找非 utun 的 interface-scoped default 路由，多条时按系统网卡排名挑。
@@ -355,7 +367,7 @@ func findPhysLink(ctx context.Context) (*physLink, error) {
 	gws := map[string]netip.Addr{}
 	for _, line := range strings.Split(string(out), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 4 || f[0] != "default" || strings.HasPrefix(f[3], "utun") {
+		if len(f) < 4 || f[0] != "default" || isTunnelIface(f[3]) {
 			continue
 		}
 		gw, err := netip.ParseAddr(f[1])
@@ -370,8 +382,10 @@ func findPhysLink(ctx context.Context) (*physLink, error) {
 	if len(names) == 0 {
 		return nil, errors.New("no non-tunnel default route")
 	}
+	var rankErr error
 	if len(names) > 1 {
-		rank := ifaceRank(ctx)
+		var rank []string
+		rank, rankErr = ifaceRank(ctx)
 		pos := func(n string) int {
 			if i := slices.Index(rank, n); i >= 0 {
 				return i
@@ -384,25 +398,34 @@ func findPhysLink(ctx context.Context) (*physLink, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &physLink{name: iface.Name, index: iface.Index, dns: physDNS(ctx, iface.Name, gws[names[0]])}, nil
+	return &physLink{name: iface.Name, index: iface.Index, dns: physDNS(ctx, iface.Name, gws[names[0]]), rankErr: rankErr}, nil
+}
+
+// isTunnelIface 排除各类隧道网卡：utun 是 TUN 代理 / WireGuard 等，ppp / ipsec 是系统自带的 L2TP、PPTP、IPSec VPN。
+// 它们在系统排名里总在物理网卡前面，不排除的话按排名挑就一定会选中隧道。
+func isTunnelIface(name string) bool {
+	for _, p := range []string{"utun", "ppp", "ipsec"} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // ifaceRank 取系统给网卡的排名（scutil --nwi 的 "Network interfaces:" 行），
 // 它遵循「系统设置 → 网络 → 服务顺序」，这样有线排在 Wi-Fi 前面时探测就走有线。
-// 拿不到排名只记日志，调用方退回路由表顺序。
-func ifaceRank(ctx context.Context) []string {
+// 出错时调用方退回路由表顺序，错误随 physLink 带回去由 probeAll 去重后记日志。
+func ifaceRank(ctx context.Context) ([]string, error) {
 	out, err := exec.CommandContext(ctx, "scutil", "--nwi").Output()
 	if err != nil {
-		slog.Debug("scutil --nwi failed", "err", err)
-		return nil
+		return nil, fmt.Errorf("scutil --nwi: %w", err)
 	}
 	for _, line := range strings.Split(string(out), "\n") {
 		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "Network interfaces:"); ok {
-			return strings.Fields(rest)
+			return strings.Fields(rest), nil
 		}
 	}
-	slog.Debug("scutil --nwi: no interface ranking")
-	return nil
+	return nil, errors.New("scutil --nwi: no interface ranking")
 }
 
 // physDNS 取该网卡 DHCP 下发的 DNS，没有（手动配置 IP 等）就退回网关。
