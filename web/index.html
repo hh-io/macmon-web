@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>macmon</title>
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2306080c'/%3E%3Cpath d='M6 20l5-7 5 5 4-9 6 11' fill='none' stroke='%2338bdf8' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <link rel="icon" href="favicon.svg" />
     <!-- Safari「添加到程序坞」只用这两处的图标；仅有 SVG favicon 时会被放大成模糊的小图 -->
     <link rel="apple-touch-icon" href="apple-touch-icon.png" />
     <link rel="manifest" href="manifest.json" />
@@ -19,6 +19,8 @@
         } catch {}
         if (theme !== "light" && theme !== "dark") theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
         document.documentElement.dataset.theme = theme;
+        // 标签页图标也按页面主题选，与 app.js 的 setTheme 保持一致
+        if (theme === "light") document.querySelector('link[rel="icon"]').href = "favicon-light.svg";
       })();
     </script>
     <script src="vendor/uPlot.iife.min.js"></script>

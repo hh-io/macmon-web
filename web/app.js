@@ -237,6 +237,14 @@ function resolveTheme(theme) {
   return darkScheme.matches ? "dark" : "light";
 }
 
+// 标签页图标跟着页面主题换，而不是在 SVG 里用 prefers-color-scheme：那只看系统设置，用户手动切主题时会对不上。
+// 与 index.html 头部脚本保持一致。
+function setTheme(resolved) {
+  document.documentElement.dataset.theme = resolved;
+  const icon = document.querySelector('link[rel="icon"]');
+  if (icon) icon.href = resolved === "light" ? "favicon-light.svg" : "favicon.svg";
+}
+
 // 历史数据和图表实例放在 Alpine 响应式系统之外：每秒变更几百个点，代理化纯属浪费。
 const hist = {
   t: [],
@@ -1310,7 +1318,7 @@ document.addEventListener("alpine:init", () => {
       applyTheme() {
         const resolved = resolveTheme(this.theme);
         if (document.documentElement.dataset.theme === resolved) return;
-        document.documentElement.dataset.theme = resolved;
+        setTheme(resolved);
         // 图表颜色在创建时从 CSS 变量取值，主题变了只能重建。
         buildCharts(this.$root);
         this.rebuildLatChart();
@@ -1324,7 +1332,7 @@ document.addEventListener("alpine:init", () => {
 
       init() {
         this.applyLang();
-        document.documentElement.dataset.theme = resolveTheme(this.theme);
+        setTheme(resolveTheme(this.theme));
         this.$nextTick(() => buildCharts(this.$root));
         new ResizeObserver(([entry]) => {
           this.coreGridW = entry.contentRect.width;

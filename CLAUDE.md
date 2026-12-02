@@ -30,7 +30,8 @@ curl -s 127.0.0.1:8000/api/json | jq   # 看一帧原始数据，确认字段名
 - **`web/dist/app.css` 是提交进仓库的**，保证只有 Go 也能构建。`input.css` 用 `source(none)` + 显式 `@source`，只扫描 `index.html` 和 `app.js`；在别处拼 class 名不会被生成。
 - 前端请求保持相对路径（`api/stream`，不带前导 `/`）。
 - I18N：新增文案要在 `I18N.zh` 和 `I18N.en` 里同时加。偏好存 localStorage（`macmon-lang` / `macmon-theme`），读写都包 try/catch，失败退回默认。
-- 主题逻辑分两处：`index.html` 头部脚本（首帧）和 `app.js` 的 `resolveTheme`（运行时切换），改一处要对照另一处。
+- 主题逻辑分两处：`index.html` 头部脚本（首帧）和 `app.js` 的 `resolveTheme` / `setTheme`（运行时切换），改一处要对照另一处。标签页图标也在这两处跟着页面主题切（`favicon.svg` / `favicon-light.svg`），不要改成 SVG 内的 `prefers-color-scheme`，那只看系统设置。
+- 图标：`icon.svg` 是不带圆角的方图（Safari 打包 Web App 时会自己加圆角和留白），`apple-touch-icon.png` 由它导出：`resvg -w 512 -h 512 web/icon.svg web/apple-touch-icon.png`，改图标要一起重新导出；两个 favicon 是带圆角的同款。Safari Web App 的图标在添加时就固化进 `~/Applications/<名字>.app`，换图标后要删掉重新添加。
 - `app.js` 的 `RECONNECT_MS` 与服务端 SSE `retry: 3000` 保持一致。
 - Sampler 的并发不变量（改动前务必读懂注释）：
   - 状态全在 `mu` 下；`stop()` 和 `broadcast` 都在锁内，`broadcast` 先查 `ctx.Err()`，保证旧一轮采样不会写入数据。

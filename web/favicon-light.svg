@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#edf1f6"/>
+    </linearGradient>
+    <linearGradient id="ln" x1="148" y1="0" x2="772" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0ea5e9"/>
+      <stop offset="1" stop-color="#0284c7"/>
+    </linearGradient>
+    <linearGradient id="ar" x1="0" y1="320" x2="0" y2="840" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0284c7" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#0284c7" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <!-- 白底图标放在浅色标签栏上没有边界，靠这圈淡描边勾出轮廓 -->
+  <rect x="4" y="4" width="1016" height="1016" rx="226" fill="none" stroke="#0f172a" stroke-opacity=".1" stroke-width="8"/>
+  <path d="M148 672L340 448L516 600L772 320V840H148Z" fill="url(#ar)"/>
+  <path d="M148 672L340 448L516 600L772 320" fill="none" stroke="url(#ln)" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="772" cy="320" r="108" fill="#0284c7" fill-opacity=".16"/>
+  <circle cx="772" cy="320" r="62" fill="#0284c7"/>
+  <circle cx="772" cy="320" r="24" fill="#ffffff"/>
+</svg>
