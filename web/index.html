@@ -218,13 +218,20 @@
 
       <!-- 内存 / 网络 / 磁盘 / 散热：四张等高小卡，与上面两行同为 4 列 -->
       <section class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <!-- 已用量在上面的内存指标卡里，这里只放压力、Swap 和 GPU 内存 -->
-        <div class="card space-y-4" style="--i: 7">
+        <!-- 四项用 space-y-3：space-y-4 会比网络 / 磁盘卡高出几像素，把整行撑高 -->
+        <div class="card space-y-3" style="--i: 7">
           <div class="flex items-center justify-between gap-3">
             <div class="label" x-text="t('memory')"></div>
             <span class="flex items-center gap-1.5 text-xs" :style="`color: var(--${pressureColor})`" x-show="m?.memory.pressure_level != null">
               <i class="h-1.5 w-1.5 rounded-full bg-current"></i><span x-text="pressureText"></span>
             </span>
+          </div>
+          <div x-show="m?.memory.ram_total > 0">
+            <div class="mb-1.5 flex justify-between text-sm">
+              <span class="text-muted" x-text="t('memUsed')"></span>
+              <span class="num"><span x-num.gb="m?.memory.ram_usage"></span> / <span x-num.gb="m?.memory.ram_total"></span> GB</span>
+            </div>
+            <div class="bar"><span class="bg-mem" :style="`transform: translateX(${(ratio(m?.memory.ram_usage, m?.memory.ram_total) - 1) * 100}%)`"></span></div>
           </div>
           <div x-show="m?.memory.pressure_percent != null">
             <div class="mb-1.5 flex justify-between text-sm">
