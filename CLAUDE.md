@@ -31,7 +31,7 @@ curl -s 127.0.0.1:8000/api/json | jq   # 看一帧原始数据，确认字段名
 - 前端请求保持相对路径（`api/stream`，不带前导 `/`）。
 - I18N：新增文案要在 `I18N.zh` 和 `I18N.en` 里同时加。偏好存 localStorage（`macmon-lang` / `macmon-theme`），读写都包 try/catch，失败退回默认。
 - 主题逻辑分两处：`index.html` 头部脚本（首帧）和 `app.js` 的 `resolveTheme` / `setTheme`（运行时切换），改一处要对照另一处。标签页图标也在这两处跟着页面主题切（`favicon.svg` / `favicon-light.svg`），不要改成 SVG 内的 `prefers-color-scheme`，那只看系统设置。
-- 图标：`icon.svg` 是不带圆角的方图（Safari 打包 Web App 时会自己加圆角和留白），而且必须用浅色版：Web App 只存一张图，macOS 切深色模式时由系统自动生成深色版，原图本身是深色的话两种模式下都是黑的。`apple-touch-icon.png` 由它导出：`resvg -w 512 -h 512 web/icon.svg web/apple-touch-icon.png`，改图标要一起重新导出；两个 favicon 是带圆角的同款。Safari Web App 的图标在添加时就固化进 `~/Applications/<名字>.app`，换图标后要删掉重新添加。
+- 图标：`icon.svg` 是不带圆角的方图（Safari 打包 Web App 时会自己裁成圆角方形），Dock 用的是浅色版。`icon-512.png` 由它导出：`resvg -w 512 -h 512 web/icon.svg web/icon-512.png`，改图标要一起重新导出；manifest 里同一张图同时标 any 和 maskable，所以图形要留在中心 80% 的安全区内。两个 favicon 是带圆角的同款。Safari Web App 的图标在添加时就固化进 `~/Applications/<名字>.app`（只存一张图），换图标后要删掉重新添加。macOS 切深色模式时这个 Dock 图标不会跟着变，原因没查明：已试过换成浅色原图、去掉 apple-touch-icon 让 Safari 记成 Manifest 图标（`Info.plist` 的 `WKManifestIconKind`），都无效，别再按这两条重试。
 - `app.js` 的 `RECONNECT_MS` 与服务端 SSE `retry: 3000` 保持一致。
 - Sampler 的并发不变量（改动前务必读懂注释）：
   - 状态全在 `mu` 下；`stop()` 和 `broadcast` 都在锁内，`broadcast` 先查 `ctx.Err()`，保证旧一轮采样不会写入数据。

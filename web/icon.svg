@@ -14,9 +14,12 @@
     </linearGradient>
   </defs>
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <path d="M148 672L340 448L516 600L772 320V840H148Z" fill="url(#ar)"/>
-  <path d="M148 672L340 448L516 600L772 320" fill="none" stroke="url(#ln)" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="772" cy="320" r="108" fill="#0284c7" fill-opacity=".16"/>
-  <circle cx="772" cy="320" r="62" fill="#0284c7"/>
-  <circle cx="772" cy="320" r="24" fill="#ffffff"/>
+  <!-- 图形缩到 maskable 安全区（中心 80% 圆）内，同一张图既能当 any 也能当 maskable -->
+  <g transform="translate(512 512) scale(.92) translate(-512 -512)">
+    <path d="M148 672L340 448L516 600L772 320V840H148Z" fill="url(#ar)"/>
+    <path d="M148 672L340 448L516 600L772 320" fill="none" stroke="url(#ln)" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="772" cy="320" r="108" fill="#0284c7" fill-opacity=".16"/>
+    <circle cx="772" cy="320" r="62" fill="#0284c7"/>
+    <circle cx="772" cy="320" r="24" fill="#ffffff"/>
+  </g>
 </svg>
