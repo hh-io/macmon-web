@@ -218,8 +218,8 @@
 
       <!-- 内存 / 网络 / 磁盘 / 散热：四张等高小卡，与上面两行同为 4 列 -->
       <section class="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <!-- 四项用 space-y-3：space-y-4 会比网络 / 磁盘卡高出几像素，把整行撑高 -->
-        <div class="card space-y-3" style="--i: 7">
+        <!-- 用 gap 而不是 space-y：x-show 隐藏的末行仍算 last-child，space-y 会在底部多留一截；间距取 3，取 4 会比网络 / 磁盘卡高、把整行撑高 -->
+        <div class="card flex flex-col gap-3" style="--i: 7">
           <div class="flex items-center justify-between gap-3">
             <div class="label" x-text="t('memory')"></div>
             <span class="flex items-center gap-1.5 text-xs" :style="`color: var(--${pressureColor})`" x-show="m?.memory.pressure_level != null">
