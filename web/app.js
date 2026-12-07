@@ -334,9 +334,18 @@ function clockWentBack(t, last, replay) {
   return !replay && last - t > GAP_SECONDS;
 }
 
+// 与后端 historyFrame 对应：timestamp 缺失或格式异常时，实时帧退回当前时间，避免 NaN 污染时间轴和窗口裁剪；
+// 回放帧无合法时间戳时直接跳过，免得把历史帧堆在当前时刻。
+function parseFrameTime(m, replay) {
+  const t = Date.parse(m.timestamp) / 1000;
+  if (Number.isFinite(t)) return t;
+  return replay ? null : Date.now() / 1000;
+}
+
 function updateCorePaths(m, replay = false) {
   // 迷你图没有断点表示法，断档（页面隐藏、断线）后直接重新开始，避免把相隔很久的两段画成相邻点。
-  const t = Date.parse(m.timestamp) / 1000;
+  const t = parseFrameTime(m, replay);
+  if (t == null) return null;
   if (coreLastT != null && t <= coreLastT) {
     if (!clockWentBack(t, coreLastT, replay)) return null;
     coreHist.clear();
@@ -351,7 +360,8 @@ function updateCorePaths(m, replay = false) {
 }
 
 function pushHistory(m, replay = false) {
-  const t = Date.parse(m.timestamp) / 1000;
+  const t = parseFrameTime(m, replay);
+  if (t == null) return false;
   let last = hist.t[hist.t.length - 1];
   if (last != null && t <= last) {
     if (!clockWentBack(t, last, replay)) return false;

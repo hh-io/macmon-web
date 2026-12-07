@@ -158,7 +158,8 @@ func (s *Sampler) History(since time.Time) []json.RawMessage {
 	s.pruneRingLocked(time.Now())
 	var out []json.RawMessage
 	for _, f := range s.ring {
-		if f.ts.After(since) {
+		// 按毫秒截断后再比：macmon 的 timestamp 带微秒，而前端 Date.parse 只留毫秒，避免重连时重复回放最后 1 帧。
+		if since.IsZero() || f.ts.Truncate(time.Millisecond).After(since) {
 			out = append(out, json.RawMessage(f.data))
 		}
 	}

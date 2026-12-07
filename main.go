@@ -193,17 +193,17 @@ func streamHandler(s *Sampler, hostName string) http.HandlerFunc {
 
 // sinceParam 解析前端带来的最后时间戳（unix 秒，可带小数）。缺省或格式不对时回放全部历史：
 // 多发一些重复帧前端会去重，而返回 400 会让 EventSource 永久放弃连接。
+// 前端 Date.parse 精确到毫秒，按毫秒取整可避开 float64 尾数误差导致最后 1 帧反复重发。
 func sinceParam(v string) time.Time {
 	if v == "" {
 		return time.Time{}
 	}
 	f, err := strconv.ParseFloat(v, 64)
-	if err != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+	if err != nil || f <= 0 || f > 1e12 || math.IsInf(f, 0) || math.IsNaN(f) {
 		slog.Debug("ignore invalid since", "value", v)
 		return time.Time{}
 	}
-	sec, frac := math.Modf(f)
-	return time.Unix(int64(sec), int64(frac*1e9))
+	return time.UnixMilli(int64(math.Round(f * 1e3)))
 }
 
 // snapshotHandler 临时订阅拿一帧，便于 curl 调试；采样进程会按 idle 规则自行停止。

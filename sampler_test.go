@@ -74,7 +74,7 @@ func TestSamplerLifecycle(t *testing.T) {
 func TestHistoryFrameAndSince(t *testing.T) {
 	s := NewSampler("unused", time.Second, time.Minute)
 	ctx := context.Background()
-	for _, ts := range []string{"2026-01-01T00:00:00.5+00:00", "2026-01-01T00:00:01.5+00:00", "2026-01-01T00:00:02.5+00:00"} {
+	for _, ts := range []string{"2026-01-01T00:00:00.500123+00:00", "2026-01-01T00:00:01.500456+00:00", "2026-01-01T00:00:02.500789+00:00"} {
 		data := []byte(`{"timestamp":"` + ts + `","soc":{"mac_model":"x"},"cpu_active_ratio":0.1}`)
 		f, err := historyFrame(data)
 		if err != nil {
@@ -88,7 +88,8 @@ func TestHistoryFrameAndSince(t *testing.T) {
 	if n := len(s.History(time.Time{})); n != 3 {
 		t.Fatalf("full history = %d frames, want 3", n)
 	}
-	since := time.Date(2026, 1, 1, 0, 0, 1, 500_000_000, time.UTC)
+	// 前端 Date.parse 会截断微秒，只传毫秒级的 since；第 2 帧（.500456）不应被重复回放。
+	since := sinceParam("1767225601.5")
 	if n := len(s.History(since)); n != 1 {
 		t.Fatalf("history since %v = %d frames, want 1", since, n)
 	}
