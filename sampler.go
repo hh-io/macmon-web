@@ -18,26 +18,33 @@ import (
 
 const (
 	// 与前端 HISTORY_SECONDS 保持一致：只保留最近 5 分钟帧，供刷新页面或新开标签页立刻恢复曲线。
-	historyWindow    = 5 * time.Minute
-	maxHistoryFrames = 600
+	historyWindow = 5 * time.Minute
+	// 帧数上限按间隔算出来，这里只防 -interval 极小时内存失控：每帧约 3 KB，3000 帧约 9 MB，
+	// 对应 100ms 间隔下的完整 5 分钟。
+	maxHistoryFramesCap = 3000
 )
 
 type event struct {
-	name string
-	data []byte
+	name  string
+	data  []byte
+	frame *sampleFrame // 仅 metrics：写入历史缓冲的精简帧
 }
 
+// sampleFrame 存的是去掉 soc 的帧：soc 是不变的芯片信息，每帧约 700 B，回放 300 帧时全是重复；前端从实时帧拿 soc。
+// at 是收到帧的本地时间，只用于按窗口裁剪；ts 是帧里的 timestamp，和前端传来的 since 是同一个来源，按它筛选增量。
 type sampleFrame struct {
 	at   time.Time
+	ts   time.Time
 	data []byte
 }
 
 // Sampler 按需运行 `macmon pipe`：有订阅者时才采样，最后一个订阅者离开 idle 时长后停止，
 // 这样没人看页面时不占 CPU 和内存。
 type Sampler struct {
-	bin      string
-	interval time.Duration
-	idle     time.Duration
+	bin       string
+	interval  time.Duration
+	idle      time.Duration
+	maxFrames int
 
 	mu        sync.Mutex
 	wg        sync.WaitGroup
@@ -50,11 +57,17 @@ type Sampler struct {
 }
 
 func NewSampler(bin string, interval, idle time.Duration) *Sampler {
+	// 多留 10% 余量：macmon 的实际间隔会略有抖动，刚好卡满时最老的几帧会被按数量裁掉。
+	frames := maxHistoryFramesCap
+	if interval > 0 {
+		frames = min(int(historyWindow/interval)*11/10+1, maxHistoryFramesCap)
+	}
 	return &Sampler{
-		bin:      bin,
-		interval: interval,
-		idle:     idle,
-		subs:     make(map[chan event]struct{}),
+		bin:       bin,
+		interval:  interval,
+		idle:      idle,
+		maxFrames: frames,
+		subs:      make(map[chan event]struct{}),
 	}
 }
 
@@ -81,9 +94,9 @@ func (s *Sampler) Subscribe() (<-chan event, func()) {
 		}()
 		slog.Info("sampler started")
 	} else if s.latest != nil {
-		ch <- event{"metrics", s.latest}
+		ch <- event{name: "metrics", data: s.latest}
 	} else if s.lastErr != nil {
-		ch <- event{"status", s.lastErr}
+		ch <- event{name: "status", data: s.lastErr}
 	}
 	s.mu.Unlock()
 
@@ -109,6 +122,8 @@ func (s *Sampler) unsubscribe(ch chan event) {
 		s.stop()
 		s.stop = nil
 		s.idleTimer = nil
+		// 停止后不再有 broadcast 触发裁剪，不清空的话上一轮的帧会一直占着内存。
+		s.ring = nil
 		slog.Info("sampler stopped (idle)")
 	})
 	s.idleTimer = t
@@ -129,18 +144,17 @@ func (s *Sampler) Shutdown() {
 	s.wg.Wait()
 }
 
-// History 返回最近 historyWindow 内缓存的原始 JSON 帧，供新连上的 SSE 客户端回放曲线。
+// History 返回最近 historyWindow 内、时间戳晚于 since 的缓存帧（since 为零值时返回全部），供新连上的 SSE 客户端回放曲线。
 // 返回的数据不会替代实时帧：前端仅用它填充历史曲线，当前数值仍等待真正的实时 metrics 事件。
-func (s *Sampler) History() []json.RawMessage {
+func (s *Sampler) History(since time.Time) []json.RawMessage {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneRingLocked(time.Now())
-	if len(s.ring) == 0 {
-		return nil
-	}
-	out := make([]json.RawMessage, len(s.ring))
-	for i, f := range s.ring {
-		out[i] = json.RawMessage(f.data)
+	var out []json.RawMessage
+	for _, f := range s.ring {
+		if f.ts.After(since) {
+			out = append(out, json.RawMessage(f.data))
+		}
 	}
 	return out
 }
@@ -148,7 +162,7 @@ func (s *Sampler) History() []json.RawMessage {
 func (s *Sampler) pruneRingLocked(now time.Time) {
 	cutoff := now.Add(-historyWindow)
 	drop := 0
-	for drop < len(s.ring) && (s.ring[drop].at.Before(cutoff) || len(s.ring)-drop > maxHistoryFrames) {
+	for drop < len(s.ring) && (s.ring[drop].at.Before(cutoff) || len(s.ring)-drop > s.maxFrames) {
 		drop++
 	}
 	if drop == 0 {
@@ -168,11 +182,15 @@ func (s *Sampler) broadcast(ctx context.Context, e event) {
 	}
 	switch e.name {
 	case "metrics":
-		now := time.Now()
 		s.latest = e.data
 		s.lastErr = nil
-		s.ring = append(s.ring, sampleFrame{at: now, data: e.data})
-		s.pruneRingLocked(now)
+		if e.frame != nil {
+			now := time.Now()
+			f := *e.frame
+			f.at = now
+			s.ring = append(s.ring, f)
+			s.pruneRingLocked(now)
+		}
 	case "status":
 		s.lastErr = e.data
 	}
@@ -210,7 +228,7 @@ func (s *Sampler) loop(ctx context.Context) {
 		if mErr != nil {
 			slog.Error("marshal status", "err", mErr)
 		} else {
-			s.broadcast(ctx, event{"status", msg})
+			s.broadcast(ctx, event{name: "status", data: msg})
 		}
 		select {
 		case <-ctx.Done():
@@ -247,7 +265,13 @@ func (s *Sampler) runOnce(ctx context.Context) error {
 			slog.Warn("skip invalid json line from macmon", "len", len(line))
 			continue
 		}
-		s.broadcast(ctx, event{"metrics", bytes.Clone(line)})
+		data := bytes.Clone(line)
+		frame, err := historyFrame(data)
+		if err != nil {
+			// 只影响回放，实时帧照常推送。
+			slog.Warn("build history frame", "err", err)
+		}
+		s.broadcast(ctx, event{name: "metrics", data: data, frame: frame})
 	}
 	scanErr := sc.Err()
 	if scanErr != nil {
@@ -270,4 +294,22 @@ func (s *Sampler) runOnce(ctx context.Context) error {
 		err = fmt.Errorf("%w: %s", err, detail)
 	}
 	return err
+}
+
+// historyFrame 取出帧里的时间戳并去掉 soc，供历史缓冲保存。
+func historyFrame(data []byte) (*sampleFrame, error) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return nil, err
+	}
+	var ts time.Time
+	if err := json.Unmarshal(obj["timestamp"], &ts); err != nil {
+		return nil, fmt.Errorf("timestamp: %w", err)
+	}
+	delete(obj, "soc")
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return nil, err
+	}
+	return &sampleFrame{ts: ts, data: b}, nil
 }

@@ -13,6 +13,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -161,7 +162,7 @@ func streamHandler(s *Sampler, hostName string) http.HandlerFunc {
 				return
 			}
 		}
-		if hist := s.History(); len(hist) > 0 {
+		if hist := s.History(sinceParam(r.URL.Query().Get("since"))); len(hist) > 0 {
 			if payload, err := json.Marshal(hist); err != nil {
 				slog.Warn("marshal sampler history", "err", err)
 			} else if _, err := fmt.Fprintf(w, "event: history\ndata: %s\n\n", payload); err != nil {
@@ -188,6 +189,21 @@ func streamHandler(s *Sampler, hostName string) http.HandlerFunc {
 			flusher.Flush()
 		}
 	}
+}
+
+// sinceParam 解析前端带来的最后时间戳（unix 秒，可带小数）。缺省或格式不对时回放全部历史：
+// 多发一些重复帧前端会去重，而返回 400 会让 EventSource 永久放弃连接。
+func sinceParam(v string) time.Time {
+	if v == "" {
+		return time.Time{}
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f <= 0 || math.IsInf(f, 0) || math.IsNaN(f) {
+		slog.Debug("ignore invalid since", "value", v)
+		return time.Time{}
+	}
+	sec, frac := math.Modf(f)
+	return time.Unix(int64(sec), int64(frac*1e9))
 }
 
 // snapshotHandler 临时订阅拿一帧，便于 curl 调试；采样进程会按 idle 规则自行停止。
@@ -308,9 +324,10 @@ func acceptsGzip(header string) bool {
 
 // computeFSETag 对内嵌静态资源的路径和内容做哈希：embed.FS 的 ModTime 为零值，
 // FileServerFS 不会发 Last-Modified，靠内容级 ETag 让浏览器命中 304，重新编译后自动失效。
+// 遍历失败时返回空串，withStaticETag 就不发 ETag：用部分内容算出的值可能跨版本相同，让浏览器拿 304 用旧资源。
 func computeFSETag(root fs.FS) string {
 	h := sha256.New()
-	_ = fs.WalkDir(root, ".", func(path string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(root, ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -324,10 +341,17 @@ func computeFSETag(root fs.FS) string {
 		_, _ = h.Write([]byte{0})
 		return nil
 	})
+	if err != nil {
+		slog.Warn("compute static etag, serving without etag", "err", err)
+		return ""
+	}
 	return `W/"` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
 }
 
 func withStaticETag(next http.Handler, etag string) http.Handler {
+	if etag == "" {
+		return next
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("ETag", etag)
 		w.Header().Set("Cache-Control", "no-cache")

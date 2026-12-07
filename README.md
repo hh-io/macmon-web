@@ -136,7 +136,7 @@ Run it every 5 minutes with `crontab -e`:
 
 ### API
 
-- `GET /api/stream` — Server-Sent Events, events `meta`, `history`, `metrics` and `status`
+- `GET /api/stream` — Server-Sent Events, events `meta`, `history`, `metrics` and `status`; pass `?since=<unix sec>` to replay only history frames after that time
 - `GET /api/json` — single snapshot, for debugging
 - `GET /api/latency?range=24h` or `?from=<unix sec>&to=<unix sec>` — latency history (columnar, uPlot-ready, aggregated for long windows, gzip supported); returns `{"enabled":false}` when `-probe` is not set
 

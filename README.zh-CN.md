@@ -134,7 +134,7 @@ curl -sf -m 10 https://api.day.app/push -H 'Content-Type: application/json; char
 - 每次检查会短暂拉起 macmon（`-idle` 后自动停止，默认 30s），不破坏“按需采样”；代价是每次检查约 30s 的采样。
 - 这是单次采样判断：没有“持续 N 分钟”和冷却，超阈值期间每个周期都会推送一次。其他字段可以照此判断，字段见 `curl -s 127.0.0.1:8000/api/json | jq` 的输出。
 
-接口：`GET /api/stream`（SSE，事件 `meta` / `history` / `metrics` / `status`），`GET /api/json`（单次快照，调试用），`GET /api/latency?range=24h` 或 `?from=<unix 秒>&to=<unix 秒>`（延迟历史，列式数据可直接喂给 uPlot，长窗口自动聚合，支持 gzip；未开启 `-probe` 时返回 `{"enabled":false}`）。
+接口：`GET /api/stream`（SSE，事件 `meta` / `history` / `metrics` / `status`；可带 `?since=<unix 秒>` 只回放该时刻之后的历史帧），`GET /api/json`（单次快照，调试用），`GET /api/latency?range=24h` 或 `?from=<unix 秒>&to=<unix 秒>`（延迟历史，列式数据可直接喂给 uPlot，长窗口自动聚合，支持 gzip；未开启 `-probe` 时返回 `{"enabled":false}`）。
 
 ## 兼容性
 

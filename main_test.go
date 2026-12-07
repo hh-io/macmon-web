@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -110,5 +111,44 @@ func TestStaticETag(t *testing.T) {
 	h.ServeHTTP(rec2, req2)
 	if rec2.Code != http.StatusNotModified {
 		t.Fatalf("conditional request: code=%d, want 304", rec2.Code)
+	}
+}
+
+func TestStaticETagWalkError(t *testing.T) {
+	// 目录能列出但文件读不出来时，不能用部分内容算 ETag。
+	fsys := fstest.MapFS{
+		"app.js": {Data: []byte("x")},
+	}
+	if etag := computeFSETag(brokenFS{fsys}); etag != "" {
+		t.Fatalf("etag = %q, want empty on walk error", etag)
+	}
+	h := withStaticETag(http.FileServerFS(fsys), "")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	if rec.Header().Get("ETag") != "" {
+		t.Fatalf("should not send etag when it is empty, got %q", rec.Header().Get("ETag"))
+	}
+}
+
+// brokenFS 能列目录，但打开任何文件都失败。不嵌入 MapFS：否则 fs.ReadFile 会走 MapFS 自己的 ReadFile 绕过 Open。
+type brokenFS struct{ m fstest.MapFS }
+
+func (b brokenFS) Open(name string) (fs.File, error) {
+	if name == "." {
+		return b.m.Open(name)
+	}
+	return nil, fs.ErrPermission
+}
+
+func TestSinceParam(t *testing.T) {
+	for _, v := range []string{"", "abc", "-1", "0", "NaN", "Inf"} {
+		if got := sinceParam(v); !got.IsZero() {
+			t.Errorf("sinceParam(%q) = %v, want zero", v, got)
+		}
+	}
+	got := sinceParam("1765114571.622")
+	want := time.Unix(1765114571, 622_000_000)
+	if d := got.Sub(want); d < -time.Millisecond || d > time.Millisecond {
+		t.Errorf("sinceParam = %v, want ≈ %v", got, want)
 	}
 }

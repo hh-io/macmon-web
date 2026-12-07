@@ -272,6 +272,16 @@ const hist = {
   netOut: [],
   diskR: [],
   diskW: [],
+  // 以下几列不画图，只供悬停迷你图时卡片下方的频率、功耗、内存用量和大数字显示同一时刻的值。
+  tierFreq: [],
+  cpuPow: [],
+  cpuEff: [],
+  gpuFreq: [],
+  gpuPow: [],
+  gpuEff: [],
+  memUsed: [],
+  memTotal: [],
+  memPress: [],
 };
 const charts = [];
 
@@ -317,11 +327,20 @@ function pushCorePoint(key, v, paths) {
   paths[key] = corePath(arr);
 }
 
-function updateCorePaths(m) {
+// 时间戳不晚于已有数据时：回放帧或重连时的重复帧直接丢弃；实时帧倒退超过 GAP_SECONDS 视为系统时钟被往回调，
+// 返回 true 让调用方清空历史重新开始，否则在时钟追上之前所有帧都会被丢掉，曲线一直冻结。
+// 回放帧不做这个判断：EventSource 自动重连沿用旧的 since，回放里会带着一段前端已有的旧帧。
+function clockWentBack(t, last, replay) {
+  return !replay && last - t > GAP_SECONDS;
+}
+
+function updateCorePaths(m, replay = false) {
   // 迷你图没有断点表示法，断档（页面隐藏、断线）后直接重新开始，避免把相隔很久的两段画成相邻点。
   const t = Date.parse(m.timestamp) / 1000;
-  if (coreLastT != null && t <= coreLastT) return null;
-  if (coreLastT != null && t - coreLastT > GAP_SECONDS) coreHist.clear();
+  if (coreLastT != null && t <= coreLastT) {
+    if (!clockWentBack(t, coreLastT, replay)) return null;
+    coreHist.clear();
+  } else if (coreLastT != null && t - coreLastT > GAP_SECONDS) coreHist.clear();
   coreLastT = t;
   const paths = {};
   for (const tier of m.cpu_tiers ?? []) {
@@ -331,11 +350,14 @@ function updateCorePaths(m) {
   return paths;
 }
 
-function pushHistory(m) {
+function pushHistory(m, replay = false) {
   const t = Date.parse(m.timestamp) / 1000;
-  const last = hist.t[hist.t.length - 1];
-  // 回放历史与实时帧衔接或重连时可能收到重复时间戳，跳过避免时间轴回退。
-  if (last != null && t <= last) return false;
+  let last = hist.t[hist.t.length - 1];
+  if (last != null && t <= last) {
+    if (!clockWentBack(t, last, replay)) return false;
+    for (const k in hist) hist[k].length = 0;
+    last = undefined;
+  }
   if (last != null && t - last > GAP_SECONDS) {
     for (const k in hist) hist[k].push(k === "t" ? last + 0.001 : null);
   }
@@ -350,6 +372,15 @@ function pushHistory(m) {
   hist.netOut.push(m.net_out);
   hist.diskR.push(m.disk_read);
   hist.diskW.push(m.disk_write);
+  hist.tierFreq.push((m.cpu_tiers ?? []).map((tier) => [tier.label, tier.freq_mhz]));
+  hist.cpuPow.push(m.cpu_power);
+  hist.cpuEff.push(m.cpu_scaled_ratio);
+  hist.gpuFreq.push(m.gpu_freq_mhz);
+  hist.gpuPow.push(m.gpu_power);
+  hist.gpuEff.push(m.gpu_scaled_ratio);
+  hist.memUsed.push(m.memory?.ram_usage);
+  hist.memTotal.push(m.memory?.ram_total);
+  hist.memPress.push(m.memory?.pressure_percent);
   // 裁掉窗口外的点；开头若剩下断档标记（null）也一并去掉，免得左端留一截空白。
   while (hist.t.length > 1 && (hist.t[0] < t - HISTORY_SECONDS || hist.cpu[0] == null)) {
     for (const k in hist) hist[k].shift();
@@ -411,6 +442,15 @@ function makeChart(el, { series, data, range, onHover }) {
       : undefined,
   };
   mountChart(el, opts, data, onHover);
+}
+
+// uPlot 只听 mouse 事件：触屏点一下后浏览器补发的兼容 mousemove 会把光标留在图上，
+// 而 mouseleave 要等下一次点击才来，之后滚动页面时卡片会一直停在那一刻的历史值。
+// 在别处开始触摸时把光标移出绘图区，setCursor 钩子随之把悬停状态清掉。
+function clearSparkCursors(target) {
+  for (const c of charts) {
+    if (c.u.cursor.left >= 0 && !c.u.root.contains(target)) c.u.setCursor({ left: -10, top: -10 });
+  }
 }
 
 function mountChart(el, opts, data, onHover) {
@@ -1424,6 +1464,13 @@ document.addEventListener("alpine:init", () => {
         // 在后台标签页打开（或恢复会话）时不会触发 visibilitychange，需要在这里就判断。
         if (document.hidden) this.status = "paused";
         else this.connect();
+        document.addEventListener(
+          "pointerdown",
+          (e) => {
+            if (e.pointerType !== "mouse") clearSparkCursors(e.target);
+          },
+          { passive: true },
+        );
         document.addEventListener("visibilitychange", () => {
           if (document.hidden) {
             this.disconnect();
@@ -1444,7 +1491,9 @@ document.addEventListener("alpine:init", () => {
       connect() {
         if (es) return;
         this.status = "connecting";
-        es = new EventSource("api/stream");
+        // 带上已有的最后时间戳，服务端只回放之后的帧：切回标签页时不必重新下载整段 5 分钟历史。
+        const last = hist.t[hist.t.length - 1];
+        es = new EventSource(last != null ? `api/stream?since=${last}` : "api/stream");
         es.addEventListener("meta", (e) => {
           try {
             const meta = JSON.parse(e.data);
@@ -1769,10 +1818,10 @@ document.addEventListener("alpine:init", () => {
       onHistory(frames) {
         let paths = null;
         let changed = false;
+        // 服务端回放时去掉了每帧的 soc，芯片信息从紧随其后的实时帧取。
         for (const frame of frames) {
-          if (frame?.soc && !this.soc) this.soc = frame.soc;
-          if (pushHistory(frame)) changed = true;
-          const p = updateCorePaths(frame);
+          if (pushHistory(frame, true)) changed = true;
+          const p = updateCorePaths(frame, true);
           if (p) paths = p;
         }
         if (paths) this.corePaths = paths;
@@ -1921,7 +1970,8 @@ document.addEventListener("alpine:init", () => {
 
       get hasBattery() {
         const m = this.m;
-        return m?.battery_percent != null && (m.battery_percent > 0 || m.battery_charging || m.battery_plugged);
+        // 不看 battery_plugged：台式机若也报「已插电」，会被当成有电池并显示「电池 0%」。
+        return m?.battery_percent != null && (m.battery_percent > 0 || m.battery_charging);
       },
 
       // 仅对笔记本（有电池）显示净充电功率：台式机的适配器与整机差值是电源损耗，不是电池充电。
@@ -1985,8 +2035,11 @@ document.addEventListener("alpine:init", () => {
             ]
           : ["—"];
         const gpuMax = this.gpuMaxFreq;
-        const cpuEff = m?.cpu_scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(m.cpu_scaled_ratio * 100))}` : "";
-        const gpuEff = m?.gpu_scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(m.gpu_scaled_ratio * 100))}` : "";
+        const eff = (r) => (r != null ? ` · ${this.t("scaledPct", Math.round(r * 100))}` : "");
+        const cpuLines = (freqs, pow, r) => [freqs?.length ? `${freqs.map(([l, f]) => `${l} ${f}`).join(" · ")} MHz` : "— MHz", `${watts(pow)}${eff(r)}`];
+        const gpuLines = (freq, pow, r) => [freq != null ? `${freq}${gpuMax ? ` / ${gpuMax}` : ""} MHz` : "— MHz", `${watts(pow)}${eff(r)}`];
+        const memLines = (used, total, press) =>
+          used != null && total != null ? [`${FMT.gb(used)} / ${FMT.gb(total)} GB`, press != null ? this.t("pressure", press) : ""] : ["—"];
         const sh = this.sparkHover;
         const hoverOf = (key) => (sh?.key === key && hist.t[sh.idx] != null ? sh.idx : null);
         const hCpu = hoverOf("cpu");
@@ -2007,7 +2060,10 @@ document.addEventListener("alpine:init", () => {
             unit: "%",
             hovered: hCpu != null,
             peak: hCpu != null ? fmtHms(hist.t[hCpu]) : pctPeak(st.cpu),
-            lines: [tiers.length ? `${tiers.map((t) => `${t.label} ${t.freq_mhz}`).join(" · ")} MHz` : "— MHz", `${watts(m?.cpu_power)}${cpuEff}`],
+            lines:
+              hCpu != null
+                ? cpuLines(hist.tierFreq[hCpu], hist.cpuPow[hCpu], hist.cpuEff[hCpu])
+                : cpuLines(tiers.map((t) => [t.label, t.freq_mhz]), m?.cpu_power, m?.cpu_scaled_ratio),
           },
           {
             key: "gpu",
@@ -2018,7 +2074,7 @@ document.addEventListener("alpine:init", () => {
             unit: "%",
             hovered: hGpu != null,
             peak: hGpu != null ? fmtHms(hist.t[hGpu]) : pctPeak(st.gpu),
-            lines: [m ? `${m.gpu_freq_mhz}${gpuMax ? ` / ${gpuMax}` : ""} MHz` : "— MHz", `${watts(m?.gpu_power)}${gpuEff}`],
+            lines: hGpu != null ? gpuLines(hist.gpuFreq[hGpu], hist.gpuPow[hGpu], hist.gpuEff[hGpu]) : gpuLines(m?.gpu_freq_mhz, m?.gpu_power, m?.gpu_scaled_ratio),
           },
           {
             key: "mem",
@@ -2029,9 +2085,7 @@ document.addEventListener("alpine:init", () => {
             unit: "%",
             hovered: hMem != null,
             peak: hMem != null ? fmtHms(hist.t[hMem]) : pctPeak(st.mem),
-            lines: mem
-              ? [`${FMT.gb(mem.ram_usage)} / ${FMT.gb(mem.ram_total)} GB`, mem.pressure_percent != null ? this.t("pressure", mem.pressure_percent) : ""]
-              : ["—"],
+            lines: hMem != null ? memLines(hist.memUsed[hMem], hist.memTotal[hMem], hist.memPress[hMem]) : memLines(mem?.ram_usage, mem?.ram_total, mem?.pressure_percent),
           },
           {
             key: "temp",

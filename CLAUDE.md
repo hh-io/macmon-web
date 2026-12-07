@@ -16,7 +16,7 @@ curl -s 127.0.0.1:8000/api/json | jq   # 看一帧原始数据，确认字段名
 ## 结构
 
 - `main.go`：flag 解析、HTTP 路由（`GET /` 静态、`/api/stream` SSE、`/api/json` 单帧快照、`/api/latency` 延迟历史）、优雅退出。
-- `sampler.go`：`Sampler` 管理 macmon 子进程生命周期、订阅者广播和最近 5 分钟环形历史缓冲（SSE 连接时以 `history` 事件回放）。
+- `sampler.go`：`Sampler` 管理 macmon 子进程生命周期、订阅者广播和最近 5 分钟环形历史缓冲（SSE 连接时以 `history` 事件回放：帧里去掉 `soc`，前端重连带 `?since=` 只取增量；帧数上限按 `-interval` 计算，空闲停止时清空）。
 - `prober.go`：可选的延迟探测（`-probe`），后台常驻、不随页面启停，历史以 JSON Lines 落盘，内存里按列存（`probeHistory`：共享时间轴 + 每目标一组切片，NaN 表示 null，不要改回每轮一个 map，30 天会多占二十多 MB），`/api/latency` 输出列式数据（含 `p50` / `min` / `max` / `lost` / `n` 及当前直连物理网卡 `physIface`）；窗口点数超过 `maxChartPoints` 时按桶聚合，汇总统计（平均 / P95 / 抖动 / 丢包）始终在服务端用原始数据算。
 - `web/app.js`：Alpine 组件 `dash`、I18N 字典、uPlot 图表、自定义指令 `x-num` / `x-spin`。
 - `web/index.html`：页面模板；`<head>` 里有一段内联脚本在首帧前解析主题并设置 `data-theme`，避免闪烁。
