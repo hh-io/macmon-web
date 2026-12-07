@@ -67,9 +67,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	hostName := detectHostName()
+
 	mux := http.NewServeMux()
 	mux.Handle("GET /", withStaticETag(http.FileServerFS(static), computeFSETag(static)))
-	mux.HandleFunc("GET /api/stream", streamHandler(sampler))
+	mux.HandleFunc("GET /api/stream", streamHandler(sampler, hostName))
 	mux.HandleFunc("GET /api/json", snapshotHandler(sampler))
 	mux.HandleFunc("GET /api/latency", latencyHandler(prober))
 
@@ -126,7 +128,15 @@ func main() {
 	probeWG.Wait()
 }
 
-func streamHandler(s *Sampler) http.HandlerFunc {
+func streamHandler(s *Sampler, hostName string) http.HandlerFunc {
+	var metaFrame []byte
+	if hostName != "" {
+		if b, err := json.Marshal(struct {
+			Host string `json:"host"`
+		}{Host: hostName}); err == nil {
+			metaFrame = b
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
@@ -145,6 +155,11 @@ func streamHandler(s *Sampler) http.HandlerFunc {
 
 		if _, err := fmt.Fprint(w, "retry: 3000\n\n"); err != nil {
 			return
+		}
+		if len(metaFrame) > 0 {
+			if _, err := fmt.Fprintf(w, "event: meta\ndata: %s\n\n", metaFrame); err != nil {
+				return
+			}
 		}
 		if hist := s.History(); len(hist) > 0 {
 			if payload, err := json.Marshal(hist); err != nil {
@@ -335,4 +350,19 @@ func etagMatches(header, etag string) bool {
 		}
 	}
 	return false
+}
+
+// detectHostName 启动时取一次机器名，便于在局域网监控多台 Mac 时区分标签页。
+func detectHostName() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, "scutil", "--get", "ComputerName").Output(); err == nil {
+		if name := strings.TrimSpace(string(out)); name != "" {
+			return name
+		}
+	}
+	if name, err := os.Hostname(); err == nil {
+		return strings.TrimSuffix(strings.TrimSpace(name), ".local")
+	}
+	return ""
 }

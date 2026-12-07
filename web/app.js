@@ -67,8 +67,13 @@ const I18N = {
     tempAvg: (v) => `5 分钟均值 ${v} °C`,
     tempDelta: (min, d) => `较 ${min} 分钟前 ${d} °C`,
     other: "其余",
+    dcs: "内存控制",
+    media: "媒体引擎",
+    display: "显示屏",
     chipOther: "芯片其他",
     offChip: "芯片外",
+    chargingPower: (w) => `充 +${w} W`,
+    scaledPct: (p) => `等效 ${p}%`,
     network: "网络",
     download: "下载",
     upload: "上传",
@@ -82,7 +87,7 @@ const I18N = {
     gpuTemp: "GPU 温度",
     fan: (n) => `风扇 ${n}`,
     gpuCores: (n) => `${n} 核 GPU`,
-    battery: (p, charging) => `电池 ${p}%${charging ? " · 充电中" : ""}`,
+    battery: (p, charging, plugged) => `电池 ${p}%${charging ? " · 充电中" : plugged ? " · 已插电" : ""}`,
     uptime: (d, h, m) => (d > 0 ? `已运行 ${d} 天 ${h} 小时` : h > 0 ? `已运行 ${h} 小时 ${m} 分` : `已运行 ${m} 分`),
     footerSource: "数据来自",
     footerPause: "页面隐藏时暂停采样",
@@ -97,11 +102,13 @@ const I18N = {
     "lat.p95": "P95",
     "lat.jitter": "抖动",
     "lat.peak": "峰值",
+    "lat.range": "最小–峰值",
     "lat.loss": "丢包",
     "lat.trend": "趋势",
     "lat.direct": "直连",
     "lat.tls": "TLS",
     "lat.directTip": "绕过代理，直接测 TCP 握手",
+    "lat.directErrTip": (err) => `无可用物理网卡：${err}`,
     "lat.tlsTip": "经系统路由（含代理），测 TLS 握手",
     "lat.s.ok": "正常",
     "lat.s.warn": "不稳",
@@ -151,8 +158,13 @@ const I18N = {
     tempAvg: (v) => `5-min avg ${v} °C`,
     tempDelta: (min, d) => `${d} °C vs ${min} min ago`,
     other: "Other",
+    dcs: "Mem Ctrl",
+    media: "Media",
+    display: "Display",
     chipOther: "Chip other",
     offChip: "Off-chip",
+    chargingPower: (w) => `+${w} W`,
+    scaledPct: (p) => `${p}% eff`,
     network: "Network",
     download: "Download",
     upload: "Upload",
@@ -166,7 +178,7 @@ const I18N = {
     gpuTemp: "GPU Temp",
     fan: (n) => `Fan ${n}`,
     gpuCores: (n) => `${n}-core GPU`,
-    battery: (p, charging) => `Battery ${p}%${charging ? " · Charging" : ""}`,
+    battery: (p, charging, plugged) => `Battery ${p}%${charging ? " · Charging" : plugged ? " · Plugged in" : ""}`,
     uptime: (d, h, m) => (d > 0 ? `Up ${d}d ${h}h` : h > 0 ? `Up ${h}h ${m}m` : `Up ${m}m`),
     footerSource: "Data from",
     footerPause: "Sampling pauses while the page is hidden",
@@ -181,11 +193,13 @@ const I18N = {
     "lat.p95": "P95",
     "lat.jitter": "Jitter",
     "lat.peak": "Peak",
+    "lat.range": "Min–Peak",
     "lat.loss": "Loss",
     "lat.trend": "Trend",
     "lat.direct": "Direct",
     "lat.tls": "TLS",
     "lat.directTip": "TCP handshake, bypassing proxies",
+    "lat.directErrTip": (err) => `No physical link: ${err}`,
     "lat.tlsTip": "TLS handshake via system routing (incl. proxies)",
     "lat.s.ok": "OK",
     "lat.s.warn": "Unstable",
@@ -582,7 +596,7 @@ const LAT_STATE_COLOR = { ok: "mem", warn: "power", down: "temp" };
 // summary 在拉取时算好：悬停时 latRows 每次 mousemove 都会重算，不能每次都遍历上万个点。
 // step 是每个点代表的秒数：窗口长时服务端会分桶聚合，等于 interval 表示原始数据。
 // trendHalf 是当前趋势线滑动窗口的半宽（点数），0 表示不平滑。
-const lat = { interval: 60, count: 5, keep: 0, step: 60, from: 0, to: 0, t: [], gaps: [], series: [], summary: [], trendHalf: 0 };
+const lat = { interval: 60, count: 5, keep: 0, step: 60, from: 0, to: 0, physIface: "", physErr: "", t: [], gaps: [], series: [], summary: [], trendHalf: 0 };
 const latCharts = [];
 // 拖选期间不弹气泡：放在 Alpine 之外，pointermove 时读写不触发响应式。
 let latBrushing = false;
@@ -665,6 +679,7 @@ function setLatency(resp) {
     mode: s.mode,
     stats: s.stats,
     p50: [],
+    min: [],
     max: [],
     lost: [],
     n: [],
@@ -681,6 +696,7 @@ function setLatency(resp) {
       t.push(t[t.length - 1] + 1);
       for (const s of series) {
         s.p50.push(null);
+        s.min.push(null);
         s.max.push(null);
         s.lost.push(null);
         s.n.push(null);
@@ -689,6 +705,7 @@ function setLatency(resp) {
     t.push(ts);
     resp.series.forEach((src, si) => {
       series[si].p50.push(src.p50[i]);
+      series[si].min.push(src.min?.[i] ?? null);
       series[si].max.push(src.max[i]);
       series[si].lost.push(src.lost[i]);
       series[si].n.push(src.n[i]);
@@ -706,7 +723,19 @@ function setLatency(resp) {
   const changed = ids(series) !== ids(lat.series);
   // x 轴固定为服务端返回的窗口而不是数据范围：数据刚开始积累时一眼能看出只有最近一小段；
   // 窗口已被裁到保留期内，-probe-keep 比所选范围短时左边不会空出一大段像是监控中断。
-  Object.assign(lat, { interval: resp.interval, count: resp.count, keep: resp.keep, step: resp.step, from: resp.from, to: resp.to, t, gaps, series });
+  Object.assign(lat, {
+    interval: resp.interval,
+    count: resp.count,
+    keep: resp.keep,
+    step: resp.step,
+    from: resp.from,
+    to: resp.to,
+    physIface: resp.physIface || "",
+    physErr: resp.physErr || "",
+    t,
+    gaps,
+    series,
+  });
   lat.summary = series.map(summarize);
   return changed;
 }
@@ -1278,6 +1307,7 @@ document.addEventListener("alpine:init", () => {
     return {
       m: null,
       soc: null,
+      host: "",
       corePaths: {},
       ioStats: {},
       kpiStats: {},
@@ -1311,7 +1341,7 @@ document.addEventListener("alpine:init", () => {
 
       applyLang() {
         document.documentElement.lang = this.lang === "zh" ? "zh-CN" : "en";
-        document.title = this.t("title");
+        document.title = this.host ? `${this.host} · ${this.t("title")}` : this.t("title");
       },
 
       toggleLang() {
@@ -1367,6 +1397,17 @@ document.addEventListener("alpine:init", () => {
         if (es) return;
         this.status = "connecting";
         es = new EventSource("api/stream");
+        es.addEventListener("meta", (e) => {
+          try {
+            const meta = JSON.parse(e.data);
+            if (meta?.host) {
+              this.host = meta.host;
+              this.applyLang();
+            }
+          } catch {
+            // 忽略格式异常的元信息，不影响主数据流。
+          }
+        });
         es.addEventListener("history", (e) => {
           let frames;
           try {
@@ -1609,10 +1650,14 @@ document.addEventListener("alpine:init", () => {
           const sum = lat.summary[i];
           const lost = h != null ? s.lost[h] : null;
           const state = h != null ? (lost == null ? null : lossState(lost, s.n[h])) : sum.lastState;
+          const modeLabel = s.mode === "direct" && lat.physIface ? `${this.t("lat.direct")} (${lat.physIface})` : this.t(`lat.${s.mode}`);
+          const modeTip = s.mode === "direct" && lat.physErr ? this.t("lat.directErrTip", lat.physErr) : this.t(`lat.${s.mode}Tip`);
           return {
             id: s.id,
             name: s.name,
             mode: s.mode,
+            modeLabel,
+            modeTip,
             addr: s.id.replace(/^tls:/, ""),
             color: LAT_COLORS[i % LAT_COLORS.length],
             value: h != null ? s.p50[h] : sum.last,
@@ -1636,6 +1681,11 @@ document.addEventListener("alpine:init", () => {
         const s = lat.series[si];
         if (h == null || !s) return null;
         const lost = s.lost[h];
+        const lo = s.min[h];
+        const hi = s.max[h];
+        const loS = fmtMs(lo);
+        const hiS = fmtMs(hi);
+        const range = lo != null && hi != null ? `${lo < 1000 && hi < 1000 ? loS.replace(/ ms$/, "") : loS} – ${hiS}` : hiS || "—";
         return {
           name: s.name,
           color: LAT_COLORS[si % LAT_COLORS.length],
@@ -1643,7 +1693,7 @@ document.addEventListener("alpine:init", () => {
           value: s.p50[h] != null ? fmtMs(s.p50[h]) : lost != null ? this.t("lat.timeout") : "—",
           down: s.p50[h] == null && lost != null,
           trend: fmtMs(s.trend[h]) || "—",
-          peak: fmtMs(s.max[h]) || "—",
+          range,
           loss: lost != null ? fmtLoss(lost, s.n[h]) : "—",
           lossBad: lost > 0,
         };
@@ -1740,7 +1790,8 @@ document.addEventListener("alpine:init", () => {
 
       coreTitle(tier, core) {
         const name = this.multiDie ? `D${core.die_id}·${this.coreName(tier, core)}` : this.coreName(tier, core);
-        return `${name} · ${core.freq_mhz} MHz · ${Math.round(core.active_ratio * 100)}%`;
+        const eff = core.scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(core.scaled_ratio * 100))}` : "";
+        return `${name} · ${core.freq_mhz} MHz · ${Math.round(core.active_ratio * 100)}%${eff}`;
       },
 
       // 底色深浅连续表示占用，只改 background-color，不再用阈值 + 光晕：
@@ -1815,6 +1866,24 @@ document.addEventListener("alpine:init", () => {
         return freqs?.length ? Math.max(...freqs) : 0;
       },
 
+      get gpuMaxFreq() {
+        const freqs = this.soc?.gpu_freqs;
+        return freqs?.length ? Math.max(...freqs) : 0;
+      },
+
+      get hasBattery() {
+        const m = this.m;
+        return m?.battery_percent != null && (m.battery_percent > 0 || m.battery_charging || m.battery_plugged);
+      },
+
+      // 仅对笔记本（有电池）显示净充电功率：台式机的适配器与整机差值是电源损耗，不是电池充电。
+      get chargePowerText() {
+        const m = this.m;
+        if (!this.hasBattery || !m?.battery_charging || m.dc_in_power == null || m.sys_power == null) return "";
+        const net = m.dc_in_power - m.sys_power;
+        return net >= 0.5 ? this.t("chargingPower", FMT.w(net)) : "";
+      },
+
       freqRatio(label, mhz) {
         const max = this.maxFreq(label);
         return max > 0 ? Math.min(1, mhz / max) : 1;
@@ -1844,8 +1913,8 @@ document.addEventListener("alpine:init", () => {
           items.push(this.t("uptime", Math.floor(u / 86400), Math.floor((u % 86400) / 3600), Math.floor((u % 3600) / 60)));
         }
         // 台式机（如 Mac mini）也会上报 0% 且未充电的电池字段，这种情况视为没有电池。
-        if (m?.battery_percent != null && (m.battery_percent > 0 || m.battery_charging)) {
-          items.push(this.t("battery", m.battery_percent, m.battery_charging));
+        if (this.hasBattery) {
+          items.push(this.t("battery", m.battery_percent, m.battery_charging, m.battery_plugged));
         }
         return items;
       },
@@ -1867,6 +1936,9 @@ document.addEventListener("alpine:init", () => {
               temp.span >= 30 ? this.t("tempDelta", Math.max(1, Math.round(temp.span / 60)), `${temp.delta >= 0 ? "+" : "−"}${FMT.temp(Math.abs(temp.delta))}`) : "",
             ]
           : ["—"];
+        const gpuMax = this.gpuMaxFreq;
+        const cpuEff = m?.cpu_scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(m.cpu_scaled_ratio * 100))}` : "";
+        const gpuEff = m?.gpu_scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(m.gpu_scaled_ratio * 100))}` : "";
         return [
           {
             key: "cpu",
@@ -1876,7 +1948,7 @@ document.addEventListener("alpine:init", () => {
             display: m ? m.cpu_active_ratio * 100 : null,
             unit: "%",
             peak: pctPeak(st.cpu),
-            lines: [tiers.length ? `${tiers.map((t) => `${t.label} ${t.freq_mhz}`).join(" · ")} MHz` : "— MHz", watts(m?.cpu_power)],
+            lines: [tiers.length ? `${tiers.map((t) => `${t.label} ${t.freq_mhz}`).join(" · ")} MHz` : "— MHz", `${watts(m?.cpu_power)}${cpuEff}`],
           },
           {
             key: "gpu",
@@ -1886,7 +1958,7 @@ document.addEventListener("alpine:init", () => {
             display: m ? m.gpu_active_ratio * 100 : null,
             unit: "%",
             peak: pctPeak(st.gpu),
-            lines: [m ? `${m.gpu_freq_mhz} MHz` : "— MHz", watts(m?.gpu_power)],
+            lines: [m ? `${m.gpu_freq_mhz}${gpuMax ? ` / ${gpuMax}` : ""} MHz` : "— MHz", `${watts(m?.gpu_power)}${gpuEff}`],
           },
           {
             key: "mem",
@@ -1904,8 +1976,8 @@ document.addEventListener("alpine:init", () => {
             key: "temp",
             label: this.t("temperature"),
             color: "temp",
-            value: m?.temp.cpu_temp_avg != null ? m.temp.cpu_temp_avg / 110 : 0,
-            display: m?.temp.cpu_temp_avg,
+            value: m?.temp?.cpu_temp_avg != null ? m.temp.cpu_temp_avg / 110 : 0,
+            display: m?.temp?.cpu_temp_avg,
             unit: "°C",
             peak: peak(temp, FMT.int, " °C"),
             lines: tempLines,
@@ -1921,25 +1993,36 @@ document.addEventListener("alpine:init", () => {
       get powerParts() {
         const m = this.m;
         if (!m) return [];
+        // 芯片内子项（macmon v0.12+ 的 chip_power 包含 CPU / GPU / ANE / RAM / DCS / Media）。
+        // 只按 != null 过滤：由硬件机型决定是否上报，不会在帧间忽隐忽现导致列表跳动。
         const parts = [
           { key: "cpu", label: "CPU", color: "cpu", value: m.cpu_power },
           { key: "gpu", label: "GPU", color: "gpu", value: m.gpu_power },
           { key: "ane", label: "ANE", color: "ane", value: m.ane_power },
           { key: "ram", label: this.t("memory"), color: "mem", value: m.ram_power },
+          { key: "dcs", label: this.t("dcs"), color: "ecpu", value: m.dcs_power },
+          { key: "media", label: this.t("media"), color: "mcpu", value: m.media_power },
         ].filter((p) => p.value != null);
         const sum = parts.reduce((a, p) => a + p.value, 0);
+        const hasDisplay = m.display_power != null;
         if (m.chip_power == null) {
+          if (hasDisplay) parts.push({ key: "display", label: this.t("display"), color: "power", value: m.display_power });
+          const used = sum + (hasDisplay ? m.display_power : 0);
           // 没有芯片总功耗就分不出芯片内外，退回一个笼统的"其余"，免得把芯片内的部分标成芯片外。
-          if (m.sys_power != null && m.sys_power > sum) {
-            parts.push({ key: "rest", label: this.t("other"), color: "sys", value: m.sys_power - sum });
+          if (m.sys_power != null && m.sys_power > used) {
+            parts.push({ key: "rest", label: this.t("other"), color: "sys", value: m.sys_power - used });
           }
         } else {
           // 拆成两段而不是一个"其余"：卡片大数字是芯片功耗，芯片内各项要能加到它；
-          // 芯片外（SSD、屏幕、供电损耗等）再补到整机，和顶部整机功耗对上。
+          // 芯片外（显示屏、SSD、供电损耗等）再补到整机，和顶部整机功耗对上。
           // 差值钳到 0 但始终保留这两项：采样错位时差值会在 0 附近来回，项数一变网格和比例条就跳。
           parts.push({ key: "chipOther", label: this.t("chipOther"), color: "sys", value: Math.max(0, m.chip_power - sum) });
+          if (hasDisplay) {
+            parts.push({ key: "display", label: this.t("display"), color: "power", value: m.display_power });
+          }
           if (m.sys_power != null) {
-            parts.push({ key: "offChip", label: this.t("offChip"), color: "sys", dim: true, value: Math.max(0, m.sys_power - m.chip_power) });
+            const offChip = m.sys_power - m.chip_power - (hasDisplay ? m.display_power : 0);
+            parts.push({ key: "offChip", label: this.t("offChip"), color: "sys", dim: true, value: Math.max(0, offChip) });
           }
         }
         const total = parts.reduce((a, p) => a + p.value, 0) || 1;
@@ -1952,11 +2035,11 @@ document.addEventListener("alpine:init", () => {
       },
 
       get pressureText() {
-        return this.t("pressureLevels")[this.m?.memory.pressure_level] ?? "—";
+        return this.t("pressureLevels")[this.m?.memory?.pressure_level] ?? "—";
       },
 
       get pressureColor() {
-        return ["mem", "power", "temp"][this.m?.memory.pressure_level] ?? "mem";
+        return ["mem", "power", "temp"][this.m?.memory?.pressure_level] ?? "mem";
       },
 
       get ioCards() {

@@ -130,16 +130,16 @@ func TestSeriesStatsAndBuckets(t *testing.T) {
 
 	resp := latencyResponse{
 		T:      []int64{},
-		Series: []latencySeries{{ID: "t1", P50: []*float64{}, Max: []*float64{}, Lost: []*int{}, N: []*int{}}},
+		Series: []latencySeries{{ID: "t1", P50: []*float64{}, Min: []*float64{}, Max: []*float64{}, Lost: []*int{}, N: []*int{}}},
 	}
 	appendBuckets(&resp, h.t, []*probeColumn{h.cols["t1"]}, 300)
 	if len(resp.T) != 2 {
 		t.Fatalf("buckets = %d, want 2", len(resp.T))
 	}
-	// 第一桶中位数 median(10,14,12)=12，最大值 20，丢包 1/15
-	if *resp.Series[0].P50[0] != 12.0 || *resp.Series[0].Max[0] != 20.0 || *resp.Series[0].Lost[0] != 1 || *resp.Series[0].N[0] != 15 {
-		t.Fatalf("unexpected bucket[0]: p50=%v max=%v lost=%v n=%v",
-			*resp.Series[0].P50[0], *resp.Series[0].Max[0], *resp.Series[0].Lost[0], *resp.Series[0].N[0])
+	// 第一桶中位数 median(10,14,12)=12，最小值 8，最大值 20，丢包 1/15
+	if *resp.Series[0].P50[0] != 12.0 || *resp.Series[0].Min[0] != 8.0 || *resp.Series[0].Max[0] != 20.0 || *resp.Series[0].Lost[0] != 1 || *resp.Series[0].N[0] != 15 {
+		t.Fatalf("unexpected bucket[0]: p50=%v min=%v max=%v lost=%v n=%v",
+			*resp.Series[0].P50[0], *resp.Series[0].Min[0], *resp.Series[0].Max[0], *resp.Series[0].Lost[0], *resp.Series[0].N[0])
 	}
 }
 

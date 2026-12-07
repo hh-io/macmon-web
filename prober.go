@@ -208,9 +208,11 @@ type Prober struct {
 	keep     time.Duration
 	path     string
 
-	mu   sync.Mutex
-	hist probeHistory
-	file *os.File
+	mu        sync.Mutex
+	hist      probeHistory
+	file      *os.File
+	physIface string
+	physErr   string
 
 	// 以下只在 Run 协程里读写。物理链路和目标的状态每轮都会更新，只在变化时记日志，免得每分钟刷一条。
 	lastLink string
@@ -339,6 +341,16 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 			}
 			p.lastLink = msg
 		}
+		p.mu.Lock()
+		if link != nil {
+			p.physIface, p.physErr = link.name, ""
+		} else {
+			p.physIface = ""
+			if linkErr != nil {
+				p.physErr = linkErr.Error()
+			}
+		}
+		p.mu.Unlock()
 	}
 
 	c := probeCycle{T: time.Now().Unix(), R: make(map[string]probeResult, len(p.targets))}
@@ -814,13 +826,14 @@ type latencyStats struct {
 	LastN    *int     `json:"lastN"`
 }
 
-// latencySeries 每个点：P50 是窗口内各轮中位数的中位数，Max 是最大值，Lost / N 是丢包数和总探测次数。
-// 不聚合时 N 就是每轮的次数；某个点该目标没有数据（目标后加的、那段时间没测）时四项都是 null。
+// latencySeries 每个点：P50 是窗口内各轮中位数的中位数，Min/Max 是最小/最大值，Lost / N 是丢包数和总探测次数。
+// 不聚合时 N 就是每轮的次数；某个点该目标没有数据（目标后加的、那段时间没测）时五项都是 null。
 type latencySeries struct {
 	ID    string       `json:"id"`
 	Name  string       `json:"name"`
 	Mode  string       `json:"mode"`
 	P50   []*float64   `json:"p50"`
+	Min   []*float64   `json:"min"`
 	Max   []*float64   `json:"max"`
 	Lost  []*int       `json:"lost"`
 	N     []*int       `json:"n"`
@@ -828,10 +841,12 @@ type latencySeries struct {
 }
 
 type latencyResponse struct {
-	Enabled  bool    `json:"enabled"`
-	Interval float64 `json:"interval,omitempty"`
-	Count    int     `json:"count,omitempty"`
-	Keep     float64 `json:"keep,omitempty"`
+	Enabled   bool    `json:"enabled"`
+	Interval  float64 `json:"interval,omitempty"`
+	Count     int     `json:"count,omitempty"`
+	Keep      float64 `json:"keep,omitempty"`
+	PhysIface string  `json:"physIface,omitempty"`
+	PhysErr   string  `json:"physErr,omitempty"`
 	// 实际返回的窗口（已裁到保留期和当前时间内）和每个点代表的秒数，前端直接拿来定 x 轴范围。
 	From int64   `json:"from,omitempty"`
 	To   int64   `json:"to,omitempty"`
@@ -867,12 +882,14 @@ func (p *Prober) Snapshot(from, to time.Time) latencyResponse {
 		Series:   make([]latencySeries, len(p.targets)),
 	}
 	for si, t := range p.targets {
-		resp.Series[si] = latencySeries{ID: t.ID, Name: t.Name, Mode: t.Mode, P50: []*float64{}, Max: []*float64{}, Lost: []*int{}, N: []*int{}}
+		resp.Series[si] = latencySeries{ID: t.ID, Name: t.Name, Mode: t.Mode, P50: []*float64{}, Min: []*float64{}, Max: []*float64{}, Lost: []*int{}, N: []*int{}}
 	}
 
 	// 整个计算都在锁内：insert / prune 会原地挪动各列的元素，解锁后再读子切片可能读到错位的数据。
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	resp.PhysIface = p.physIface
+	resp.PhysErr = p.physErr
 	h := &p.hist
 	lo := sort.Search(len(h.t), func(i int) bool { return h.t[i] >= resp.From })
 	hi := sort.Search(len(h.t), func(i int) bool { return h.t[i] > resp.To })
@@ -897,11 +914,11 @@ func appendRaw(resp *latencyResponse, ts []int64, cols []*probeColumn) {
 		for si, col := range cols {
 			s := &resp.Series[si]
 			if !col.ok(i) {
-				s.P50, s.Max, s.Lost, s.N = append(s.P50, nil), append(s.Max, nil), append(s.Lost, nil), append(s.N, nil)
+				s.P50, s.Min, s.Max, s.Lost, s.N = append(s.P50, nil), append(s.Min, nil), append(s.Max, nil), append(s.Lost, nil), append(s.N, nil)
 				continue
 			}
 			lost, n := int(col.lost[i]), int(col.n[i])
-			s.P50, s.Max, s.Lost, s.N = append(s.P50, floatPtr(col.p50[i])), append(s.Max, floatPtr(col.max[i])), append(s.Lost, &lost), append(s.N, &n)
+			s.P50, s.Min, s.Max, s.Lost, s.N = append(s.P50, floatPtr(col.p50[i])), append(s.Min, floatPtr(col.min[i])), append(s.Max, floatPtr(col.max[i])), append(s.Lost, &lost), append(s.N, &n)
 		}
 	}
 }
@@ -910,6 +927,8 @@ func appendRaw(resp *latencyResponse, ts []int64, cols []*probeColumn) {
 func appendBuckets(resp *latencyResponse, ts []int64, cols []*probeColumn, step int64) {
 	type acc struct {
 		vals    []float64
+		min     float64
+		hasMin  bool
 		max     float64
 		hasMax  bool
 		lost, n int
@@ -923,20 +942,24 @@ func appendBuckets(resp *latencyResponse, ts []int64, cols []*probeColumn, step 
 			a := &accs[si]
 			s := &resp.Series[si]
 			if !a.seen {
-				s.P50, s.Max, s.Lost, s.N = append(s.P50, nil), append(s.Max, nil), append(s.Lost, nil), append(s.N, nil)
+				s.P50, s.Min, s.Max, s.Lost, s.N = append(s.P50, nil), append(s.Min, nil), append(s.Max, nil), append(s.Lost, nil), append(s.N, nil)
 				continue
 			}
-			var p50, mx *float64
+			var p50, mn, mx *float64
 			if len(a.vals) > 0 {
 				v := median(a.vals)
 				p50 = &v
+			}
+			if a.hasMin {
+				v := a.min
+				mn = &v
 			}
 			if a.hasMax {
 				v := a.max
 				mx = &v
 			}
 			lost, n := a.lost, a.n
-			s.P50, s.Max, s.Lost, s.N = append(s.P50, p50), append(s.Max, mx), append(s.Lost, &lost), append(s.N, &n)
+			s.P50, s.Min, s.Max, s.Lost, s.N = append(s.P50, p50), append(s.Min, mn), append(s.Max, mx), append(s.Lost, &lost), append(s.N, &n)
 			*a = acc{vals: a.vals[:0]}
 		}
 	}
@@ -960,6 +983,9 @@ func appendBuckets(resp *latencyResponse, ts []int64, cols []*probeColumn, step 
 			a.n += int(col.n[i])
 			if v := col.p50[i]; !math.IsNaN(v) {
 				a.vals = append(a.vals, v)
+			}
+			if v := col.min[i]; !math.IsNaN(v) && (!a.hasMin || v < a.min) {
+				a.min, a.hasMin = v, true
 			}
 			if v := col.max[i]; !math.IsNaN(v) && (!a.hasMax || v > a.max) {
 				a.max, a.hasMax = v, true
