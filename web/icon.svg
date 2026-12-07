@@ -1,24 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#ffffff"/>
-      <stop offset="1" stop-color="#edf1f6"/>
-    </linearGradient>
     <linearGradient id="ln" x1="148" y1="0" x2="772" y2="0" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#0ea5e9"/>
       <stop offset="1" stop-color="#0284c7"/>
     </linearGradient>
-    <linearGradient id="ar" x1="0" y1="320" x2="0" y2="840" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#0284c7" stop-opacity=".18"/>
-      <stop offset="1" stop-color="#0284c7" stop-opacity="0"/>
-    </linearGradient>
   </defs>
-  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- 纯白底且不画半透明面积填充/光晕：背景渐变或半透明淡出填充会让 macOS IconServices 放弃前景/背景分离，导致深色模式下 Dock 图标不自动转暗 -->
+  <rect width="1024" height="1024" fill="#ffffff"/>
   <!-- 图形缩到 maskable 安全区（中心 80% 圆）内，同一张图既能当 any 也能当 maskable -->
   <g transform="translate(512 512) scale(.92) translate(-512 -512)">
-    <path d="M148 672L340 448L516 600L772 320V840H148Z" fill="url(#ar)"/>
     <path d="M148 672L340 448L516 600L772 320" fill="none" stroke="url(#ln)" stroke-width="80" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="772" cy="320" r="108" fill="#0284c7" fill-opacity=".16"/>
     <circle cx="772" cy="320" r="62" fill="#0284c7"/>
     <circle cx="772" cy="320" r="24" fill="#ffffff"/>
   </g>
