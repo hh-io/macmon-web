@@ -375,14 +375,14 @@ function gradientFill(color, top) {
   };
 }
 
-// 无坐标轴的迷你曲线（顶栏功耗、指标卡）。
-function makeChart(el, { series, data, range }) {
+// 无坐标轴的迷你曲线（顶栏功耗、指标卡）；支持悬停读取历史时刻数值。
+function makeChart(el, { series, data, range, onHover }) {
   const opts = {
     width: el.clientWidth || 300,
     height: el.clientHeight || 64,
     padding: [4, 0, 2, 0],
     legend: { show: false },
-    cursor: { show: false },
+    cursor: { y: false, drag: { x: false, y: false }, points: { size: 5 } },
     scales: { x: { time: true }, y: { range } },
     axes: [{ show: false }, { show: false }],
     series: [
@@ -399,12 +399,23 @@ function makeChart(el, { series, data, range }) {
         };
       }),
     ],
+    hooks: onHover
+      ? {
+          setCursor: [
+            (u) => {
+              const { idx, left } = u.cursor;
+              onHover(idx != null && left >= 0 && hist.t[idx] != null ? idx : null);
+            },
+          ],
+        }
+      : undefined,
   };
-  mountChart(el, opts, data);
+  mountChart(el, opts, data, onHover);
 }
 
-function mountChart(el, opts, data) {
+function mountChart(el, opts, data, onHover) {
   const u = new uPlot(opts, data(), el);
+  if (onHover) u.over.addEventListener("pointerleave", () => onHover(null));
   let pending = 0;
   const ro = new ResizeObserver(() => {
     // 放到下一帧再改尺寸：在 RO 回调里同步改布局会触发 "ResizeObserver loop" 警告。
@@ -420,7 +431,7 @@ function mountChart(el, opts, data) {
 
 // 镜像图：第一组在中轴上方、第二组取负画在下方，两半各用一个 scale 独立缩放。
 // 下载常比上传大一两个数量级，共用刻度时上传会被压成贴着中轴的一条线；绝对大小看卡片上的数字和峰值。
-function makeMirrorChart(el, { colors, floor, data }) {
+function makeMirrorChart(el, { colors, floor, data, onHover }) {
   const line = cssVar("line");
   const half = (key, color, below) => {
     const c = cssVar(color);
@@ -452,7 +463,7 @@ function makeMirrorChart(el, { colors, floor, data }) {
     height: el.clientHeight || 80,
     padding: [2, 0, 2, 0],
     legend: { show: false },
-    cursor: { show: false },
+    cursor: { y: false, drag: { x: false, y: false }, points: { size: 5 } },
     scales: {
       x: { time: true },
       a: { range: (_, _min, max) => sym(max ?? 0) },
@@ -475,12 +486,27 @@ function makeMirrorChart(el, { colors, floor, data }) {
           ctx.restore();
         },
       ],
+      ...(onHover
+        ? {
+            setCursor: [
+              (u) => {
+                const { idx, left } = u.cursor;
+                onHover(idx != null && left >= 0 && hist.t[idx] != null ? idx : null);
+              },
+            ],
+          }
+        : {}),
     },
   };
-  mountChart(el, opts, () => {
-    const [t, a, b] = data();
-    return [t, a, b.map((v) => (v == null ? null : -v))];
-  });
+  mountChart(
+    el,
+    opts,
+    () => {
+      const [t, a, b] = data();
+      return [t, a, b.map((v) => (v == null ? null : -v))];
+    },
+    onHover,
+  );
 }
 
 // 窗口内峰值和累计量。累计按"速率 × 与上一个点的间隔"积分：每帧速率是上一个采样周期的平均值。
@@ -533,12 +559,14 @@ function kpiWindowStats() {
 // 稀疏线 y 轴从 0 开始，并留出一点顶部空间；全 0 时给个最小值，避免一条贴底的线乱跳。
 const sparkRange = (floor) => (_, _min, max) => [0, Math.max((max ?? 0) * 1.2, floor)];
 
-function buildCharts(root) {
+function buildCharts(root, onSparkHover) {
   for (const c of charts) {
     c.ro.disconnect();
     c.u.destroy();
   }
   charts.length = 0;
+
+  const hover = (key) => (idx) => onSparkHover(key, idx);
 
   // 整机实线、芯片虚线，同一个颜色：和旁边的整机功耗大数字是一回事，不再用灰色画整机。
   makeChart(root.querySelector("[x-ref=powerChart]"), {
@@ -548,6 +576,7 @@ function buildCharts(root) {
       { color: "power", width: 1.25, dash: [3, 3], alpha: 0.6 },
     ],
     data: () => [hist.t, hist.sys, hist.chip],
+    onHover: hover("power"),
   });
   // 温度量程固定在常见区间：按数据自适应会把 1 °C 的波动放大成满屏起伏，和利用率曲线的读法不一致。
   const kpis = [
@@ -561,6 +590,7 @@ function buildCharts(root) {
       range,
       series: [{ color, fill: 0.25, width: 1.5 }],
       data: () => [hist.t, hist[key]],
+      onHover: hover(key),
     });
   }
   // 上半区放上传 / 写入（发出），下半区放下载 / 读取（接收），和 ↑ ↓ 箭头的习惯含义一致。
@@ -568,11 +598,13 @@ function buildCharts(root) {
     colors: ["ane", "cpu"],
     floor: 1024,
     data: () => [hist.t, hist.netOut, hist.netIn],
+    onHover: hover("net"),
   });
   makeMirrorChart(root.querySelector("[data-spark=disk]"), {
     colors: ["power", "mem"],
     floor: 1024,
     data: () => [hist.t, hist.diskW, hist.diskR],
+    onHover: hover("disk"),
   });
 }
 
@@ -610,6 +642,10 @@ const fmtMdHm = (ts) => {
 const fmtHm = (ts) => {
   const d = new Date(ts * 1000);
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+const fmtHms = (ts) => {
+  const d = new Date(ts * 1000);
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 };
 // 同一天只写一次日期：「11/18 03:00 – 09:00」比两个完整时间好读。
 const fmtTimeRange = (a, b) =>
@@ -1311,6 +1347,8 @@ document.addEventListener("alpine:init", () => {
       corePaths: {},
       ioStats: {},
       kpiStats: {},
+      // 实时迷你图的悬停位置：{ key, idx }，鼠标离开时为 null。
+      sparkHover: null,
       coreGridW: 0,
       multiDie: false,
       status: "connecting",
@@ -1351,12 +1389,22 @@ document.addEventListener("alpine:init", () => {
         this.buildLatBuckets();
       },
 
+      onSparkHover(key, idx) {
+        if (idx == null) {
+          if (this.sparkHover?.key === key) this.sparkHover = null;
+          return;
+        }
+        if (this.sparkHover?.key === key && this.sparkHover.idx === idx) return;
+        this.sparkHover = { key, idx };
+      },
+
       applyTheme() {
         const resolved = resolveTheme(this.theme);
         if (document.documentElement.dataset.theme === resolved) return;
         setTheme(resolved);
         // 图表颜色在创建时从 CSS 变量取值，主题变了只能重建。
-        buildCharts(this.$root);
+        this.sparkHover = null;
+        buildCharts(this.$root, (k, i) => this.onSparkHover(k, i));
         this.rebuildLatChart();
       },
 
@@ -1369,7 +1417,7 @@ document.addEventListener("alpine:init", () => {
       init() {
         this.applyLang();
         setTheme(resolveTheme(this.theme));
-        this.$nextTick(() => buildCharts(this.$root));
+        this.$nextTick(() => buildCharts(this.$root, (k, i) => this.onSparkHover(k, i)));
         new ResizeObserver(([entry]) => {
           this.coreGridW = entry.contentRect.width;
         }).observe(this.$refs.coreCard);
@@ -1939,35 +1987,48 @@ document.addEventListener("alpine:init", () => {
         const gpuMax = this.gpuMaxFreq;
         const cpuEff = m?.cpu_scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(m.cpu_scaled_ratio * 100))}` : "";
         const gpuEff = m?.gpu_scaled_ratio != null ? ` · ${this.t("scaledPct", Math.round(m.gpu_scaled_ratio * 100))}` : "";
+        const sh = this.sparkHover;
+        const hoverOf = (key) => (sh?.key === key && hist.t[sh.idx] != null ? sh.idx : null);
+        const hCpu = hoverOf("cpu");
+        const hGpu = hoverOf("gpu");
+        const hMem = hoverOf("mem");
+        const hTemp = hoverOf("temp");
+        const cpuDisp = hCpu != null ? hist.cpu[hCpu] : m ? m.cpu_active_ratio * 100 : null;
+        const gpuDisp = hGpu != null ? hist.gpu[hGpu] : m ? m.gpu_active_ratio * 100 : null;
+        const memDisp = hMem != null ? hist.mem[hMem] : memRatio == null ? null : memRatio * 100;
+        const tempDisp = hTemp != null ? hist.temp[hTemp] : m?.temp?.cpu_temp_avg;
         return [
           {
             key: "cpu",
             label: "CPU",
             color: "cpu",
-            value: m?.cpu_active_ratio,
-            display: m ? m.cpu_active_ratio * 100 : null,
+            value: cpuDisp == null ? null : cpuDisp / 100,
+            display: cpuDisp,
             unit: "%",
-            peak: pctPeak(st.cpu),
+            hovered: hCpu != null,
+            peak: hCpu != null ? fmtHms(hist.t[hCpu]) : pctPeak(st.cpu),
             lines: [tiers.length ? `${tiers.map((t) => `${t.label} ${t.freq_mhz}`).join(" · ")} MHz` : "— MHz", `${watts(m?.cpu_power)}${cpuEff}`],
           },
           {
             key: "gpu",
             label: "GPU",
             color: "gpu",
-            value: m?.gpu_active_ratio,
-            display: m ? m.gpu_active_ratio * 100 : null,
+            value: gpuDisp == null ? null : gpuDisp / 100,
+            display: gpuDisp,
             unit: "%",
-            peak: pctPeak(st.gpu),
+            hovered: hGpu != null,
+            peak: hGpu != null ? fmtHms(hist.t[hGpu]) : pctPeak(st.gpu),
             lines: [m ? `${m.gpu_freq_mhz}${gpuMax ? ` / ${gpuMax}` : ""} MHz` : "— MHz", `${watts(m?.gpu_power)}${gpuEff}`],
           },
           {
             key: "mem",
             label: this.t("memory"),
             color: "mem",
-            value: memRatio,
-            display: memRatio == null ? null : memRatio * 100,
+            value: memDisp == null ? null : memDisp / 100,
+            display: memDisp,
             unit: "%",
-            peak: pctPeak(st.mem),
+            hovered: hMem != null,
+            peak: hMem != null ? fmtHms(hist.t[hMem]) : pctPeak(st.mem),
             lines: mem
               ? [`${FMT.gb(mem.ram_usage)} / ${FMT.gb(mem.ram_total)} GB`, mem.pressure_percent != null ? this.t("pressure", mem.pressure_percent) : ""]
               : ["—"],
@@ -1976,13 +2037,29 @@ document.addEventListener("alpine:init", () => {
             key: "temp",
             label: this.t("temperature"),
             color: "temp",
-            value: m?.temp?.cpu_temp_avg != null ? m.temp.cpu_temp_avg / 110 : 0,
-            display: m?.temp?.cpu_temp_avg,
+            value: tempDisp != null ? tempDisp / 110 : 0,
+            display: tempDisp,
             unit: "°C",
-            peak: peak(temp, FMT.int, " °C"),
+            hovered: hTemp != null,
+            peak: hTemp != null ? fmtHms(hist.t[hTemp]) : peak(temp, FMT.int, " °C"),
             lines: tempLines,
           },
         ];
+      },
+
+      get sysPowerVal() {
+        const sh = this.sparkHover;
+        if (sh?.key === "power" && hist.t[sh.idx] != null) return hist.sys[sh.idx];
+        return this.m?.sys_power;
+      },
+
+      get powerSubText() {
+        const sh = this.sparkHover;
+        if (sh?.key === "power" && hist.t[sh.idx] != null) {
+          const chip = hist.chip[sh.idx];
+          return `${fmtHms(hist.t[sh.idx])} · ${this.t("chip")} ${chip != null ? `${FMT.w(chip)} W` : "—"}`;
+        }
+        return this.t("sysOverChip");
       },
 
       get sysPeakText() {
@@ -2045,11 +2122,40 @@ document.addEventListener("alpine:init", () => {
       get ioCards() {
         const m = this.m;
         const st = this.ioStats;
+        const sh = this.sparkHover;
         const peak = (s) => `${this.t("peak")} ${s ? FMT.rate(s.peak) : "—"}`;
         const total = (s) => (s ? FMT.bytes(s.total) : "—");
+        const hNet = sh?.key === "net" && hist.t[sh.idx] != null ? sh.idx : null;
+        const hDisk = sh?.key === "disk" && hist.t[sh.idx] != null ? sh.idx : null;
         return [
-          { key: "net", label: this.t("network"), nameA: this.t("download"), nameB: this.t("upload"), colorA: "cpu", colorB: "ane", a: m?.net_in, b: m?.net_out, sA: st.netIn, sB: st.netOut },
-          { key: "disk", label: this.t("disk"), nameA: this.t("read"), nameB: this.t("write"), colorA: "mem", colorB: "power", a: m?.disk_read, b: m?.disk_write, sA: st.diskR, sB: st.diskW },
+          {
+            key: "net",
+            label: this.t("network"),
+            nameA: this.t("download"),
+            nameB: this.t("upload"),
+            colorA: "cpu",
+            colorB: "ane",
+            a: hNet != null ? hist.netIn[hNet] : m?.net_in,
+            b: hNet != null ? hist.netOut[hNet] : m?.net_out,
+            sA: st.netIn,
+            sB: st.netOut,
+            hovered: hNet != null,
+            footerLabel: hNet != null ? fmtHms(hist.t[hNet]) : this.t("windowTotal"),
+          },
+          {
+            key: "disk",
+            label: this.t("disk"),
+            nameA: this.t("read"),
+            nameB: this.t("write"),
+            colorA: "mem",
+            colorB: "power",
+            a: hDisk != null ? hist.diskR[hDisk] : m?.disk_read,
+            b: hDisk != null ? hist.diskW[hDisk] : m?.disk_write,
+            sA: st.diskR,
+            sB: st.diskW,
+            hovered: hDisk != null,
+            footerLabel: hDisk != null ? fmtHms(hist.t[hDisk]) : this.t("windowTotal"),
+          },
         ].map((c) => ({ ...c, peakA: peak(c.sA), peakB: peak(c.sB), totalA: total(c.sA), totalB: total(c.sB) }));
       },
 

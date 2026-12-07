@@ -55,15 +55,15 @@
           <div class="shrink-0 sm:order-2 sm:text-right">
             <div class="label" x-text="t('sysPower')"></div>
             <div class="mt-1 flex items-baseline gap-1 sm:justify-end">
-              <span class="num text-4xl font-semibold text-power sm:text-5xl" x-num.w="m?.sys_power"></span>
+              <span class="num text-4xl font-semibold text-power sm:text-5xl" x-num.w="sysPowerVal"></span>
               <span class="text-lg text-muted">W</span>
             </div>
           </div>
           <div class="min-w-0 flex-1 sm:order-1 sm:w-52 sm:flex-none">
-            <div x-ref="powerChart" class="chart h-11 w-full"></div>
+            <div x-ref="powerChart" class="chart spark-chart h-11 w-full"></div>
             <div class="num mt-1 flex justify-between gap-2 text-[10px] text-faint">
-              <span x-text="t('sysOverChip')"></span>
-              <span x-text="sysPeakText"></span>
+              <span class="truncate" :class="sparkHover?.key === 'power' && 'text-fg'" x-text="powerSubText"></span>
+              <span class="shrink-0" x-text="sysPeakText"></span>
             </div>
           </div>
           <!-- 手机上贴在卡片右上角；sm 起放回这一行末尾，不和右侧的大数字重叠 -->
@@ -105,7 +105,7 @@
               </div>
               <div class="flex min-w-0 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-2 sm:self-end">
                 <div class="label truncate" x-text="g.label"></div>
-                <div class="num text-[10px] whitespace-nowrap text-faint" x-text="g.peak"></div>
+                <div class="num text-[10px] whitespace-nowrap" :class="g.hovered ? 'text-fg' : 'text-faint'" x-text="g.peak"></div>
               </div>
               <div class="col-span-2 min-w-0 space-y-0.5 sm:col-span-1 sm:self-start">
                 <template x-for="(line, li) in g.lines" :key="li">
@@ -115,7 +115,7 @@
             </div>
             <!-- 内边距放在外层：uPlot 按容器 clientHeight（含 padding）定画布高度，padding 写在图表容器上会被裁掉一截 -->
             <div class="-mx-4 mt-auto -mb-4 pt-3 sm:-mx-5 sm:-mb-5">
-              <div class="chart h-8 w-full sm:h-11" :data-spark="`kpi-${g.key}`"></div>
+              <div class="chart spark-chart h-8 w-full sm:h-11" :data-spark="`kpi-${g.key}`"></div>
             </div>
           </div>
         </template>
@@ -276,9 +276,9 @@
               </div>
             </div>
             <!-- 上半区是 B（上传 / 写入），下半区是 A（下载 / 读取），两半各自按峰值缩放 -->
-            <div class="chart mt-3 h-20 w-full" :data-spark="io.key"></div>
+            <div class="chart spark-chart mt-3 h-20 w-full" :data-spark="io.key"></div>
             <div class="mt-2 flex items-center justify-between gap-3 text-xs text-muted">
-              <span x-text="t('windowTotal')"></span>
+              <span :class="io.hovered && 'num text-fg'" x-text="io.footerLabel"></span>
               <span class="num flex gap-3">
                 <span class="flex items-center gap-1.5"><i class="h-1.5 w-1.5 rounded-full" :style="`background: var(--${io.colorA})`"></i><span class="text-fg" x-text="io.totalA"></span></span>
                 <span class="flex items-center gap-1.5"><i class="h-1.5 w-1.5 rounded-full" :style="`background: var(--${io.colorB})`"></i><span class="text-fg" x-text="io.totalB"></span></span>

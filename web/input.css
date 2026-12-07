@@ -292,8 +292,10 @@
     outline: 2px solid var(--cpu);
     outline-offset: 1px;
   }
-  .lat-chart .u-over {
+  .lat-chart .u-over,
+  .spark-chart .u-over {
     cursor: crosshair;
+    touch-action: pan-y;
   }
   .lat-sel {
     position: absolute;
