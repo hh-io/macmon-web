@@ -3,7 +3,9 @@ package main
 import (
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -66,10 +68,18 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("GET /", http.FileServerFS(static))
+	mux.Handle("GET /", withStaticETag(http.FileServerFS(static), computeFSETag(static)))
 	mux.HandleFunc("GET /api/stream", streamHandler(sampler))
 	mux.HandleFunc("GET /api/json", snapshotHandler(sampler))
 	mux.HandleFunc("GET /api/latency", latencyHandler(prober))
+
+	// 先监听再启动后台探测：端口被占用时直接退出，避免刚启动 compact 就被 os.Exit 强杀。
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		slog.Error("listen", "addr", *addr, "err", err)
+		sampler.Shutdown()
+		os.Exit(1)
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -104,8 +114,11 @@ func main() {
 		}
 	}()
 	slog.Info("listening", "url", "http://"+*addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		slog.Error("http server", "err", err)
+		stop()
+		<-shutdownDone
+		probeWG.Wait()
 		sampler.Shutdown()
 		os.Exit(1)
 	}
@@ -124,6 +137,8 @@ func streamHandler(s *Sampler) http.HandlerFunc {
 		h.Set("Content-Type", "text/event-stream")
 		h.Set("Cache-Control", "no-cache")
 		h.Set("Connection", "keep-alive")
+		// 放在 Nginx 等反向代理后面时禁止缓冲，否则实时帧会攒到缓冲区满才下发。
+		h.Set("X-Accel-Buffering", "no")
 
 		ch, unsubscribe := s.Subscribe()
 		defer unsubscribe()
@@ -159,7 +174,8 @@ func snapshotHandler(s *Sampler) http.HandlerFunc {
 		ch, unsubscribe := s.Subscribe()
 		defer unsubscribe()
 
-		timeout := time.NewTimer(5 * time.Second)
+		// 采样间隔较大时首帧产出更慢，超时至少覆盖两个周期。
+		timeout := time.NewTimer(max(5*time.Second, s.interval*2+2*time.Second))
 		defer timeout.Stop()
 		for {
 			select {
@@ -264,6 +280,52 @@ func acceptsGzip(header string) bool {
 		}
 		q, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
 		return err != nil || q > 0
+	}
+	return false
+}
+
+// computeFSETag 对内嵌静态资源的路径和内容做哈希：embed.FS 的 ModTime 为零值，
+// FileServerFS 不会发 Last-Modified，靠内容级 ETag 让浏览器命中 304，重新编译后自动失效。
+func computeFSETag(root fs.FS) string {
+	h := sha256.New()
+	_ = fs.WalkDir(root, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		_, _ = io.WriteString(h, path)
+		_, _ = h.Write([]byte{0})
+		data, rerr := fs.ReadFile(root, path)
+		if rerr != nil {
+			return rerr
+		}
+		_, _ = h.Write(data)
+		_, _ = h.Write([]byte{0})
+		return nil
+	})
+	return `W/"` + hex.EncodeToString(h.Sum(nil)[:8]) + `"`
+}
+
+func withStaticETag(next http.Handler, etag string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "no-cache")
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func etagMatches(header, etag string) bool {
+	if strings.TrimSpace(header) == "*" {
+		return true
+	}
+	want := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(header, ",") {
+		if strings.TrimPrefix(strings.TrimSpace(part), "W/") == want {
+			return true
+		}
 	}
 	return false
 }

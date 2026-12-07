@@ -29,6 +29,7 @@ type Sampler struct {
 	idle     time.Duration
 
 	mu        sync.Mutex
+	wg        sync.WaitGroup
 	subs      map[chan event]struct{}
 	latest    []byte
 	lastErr   []byte
@@ -61,7 +62,11 @@ func (s *Sampler) Subscribe() (<-chan event, func()) {
 		s.lastErr = nil
 		ctx, cancel := context.WithCancel(context.Background())
 		s.stop = cancel
-		go s.loop(ctx)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.loop(ctx)
+		}()
 		slog.Info("sampler started")
 	} else if s.latest != nil {
 		ch <- event{"metrics", s.latest}
@@ -97,10 +102,9 @@ func (s *Sampler) unsubscribe(ch chan event) {
 	s.idleTimer = t
 }
 
-// Shutdown 结束子进程，供进程退出时调用，避免留下孤儿 macmon。
+// Shutdown 结束子进程并等待退出，供进程退出时调用，避免留下孤儿 macmon。
 func (s *Sampler) Shutdown() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.idleTimer != nil {
 		s.idleTimer.Stop()
 		s.idleTimer = nil
@@ -109,6 +113,8 @@ func (s *Sampler) Shutdown() {
 		s.stop()
 		s.stop = nil
 	}
+	s.mu.Unlock()
+	s.wg.Wait()
 }
 
 // broadcast 在锁内检查 ctx：stop() 也在锁内调用，因此已停止的旧一轮采样不会再写入数据。

@@ -435,7 +435,11 @@ func dialOnce(ctx context.Context, d *net.Dialer, dst string) (time.Duration, er
 		return 0, err
 	}
 	rtt := time.Since(start)
-	return rtt, conn.Close()
+	// 握手已完成，关闭连接偶发出错不应把这次成功的探测算成丢包。
+	if err := conn.Close(); err != nil {
+		slog.Debug("close probe conn", "dst", dst, "err", err)
+	}
+	return rtt, nil
 }
 
 func tlsOnce(ctx context.Context, dst, serverName string) (time.Duration, error) {
@@ -453,7 +457,11 @@ func tlsOnce(ctx context.Context, dst, serverName string) (time.Duration, error)
 		return 0, err
 	}
 	rtt := time.Since(start)
-	return rtt, conn.Close()
+	// 握手已完成，关闭连接偶发出错不应把这次成功的探测算成丢包。
+	if err := conn.Close(); err != nil {
+		slog.Debug("close probe conn", "dst", dst, "err", err)
+	}
+	return rtt, nil
 }
 
 func resolve(ctx context.Context, res *net.Resolver, network, host string) (netip.Addr, error) {
@@ -687,10 +695,23 @@ func (p *Prober) load() error {
 
 // compact 把内存里保留期内的数据重写成新文件再原子替换，避免追加文件无限增长。
 // 新文件写好、替换成功后才切换追加句柄：中途失败时继续往旧文件追加，不会因为一次整理失败就停止落盘。
+// 锁内只裁剪并编码到纯字节缓冲（无指针，GC 零扫描），解锁后再做磁盘写入和替换：
+// Run 协程是唯一写者，解锁期间不会有新的 record 写入，既不丢数据，也不在磁盘 I/O 时阻塞 Snapshot 读取。
 func (p *Prober) compact() error {
+	var buf bytes.Buffer
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	p.pruneLocked(time.Now())
+	enc := json.NewEncoder(&buf)
+	var err error
+	for i := range p.hist.t {
+		if err = enc.Encode(p.hist.cycle(i)); err != nil {
+			break
+		}
+	}
+	p.mu.Unlock()
+	if err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(p.path), 0o755); err != nil {
 		return err
 	}
@@ -698,15 +719,8 @@ func (p *Prober) compact() error {
 	if err != nil {
 		return err
 	}
-	w := bufio.NewWriter(tmp)
-	enc := json.NewEncoder(w)
-	for i := range p.hist.t {
-		if err = enc.Encode(p.hist.cycle(i)); err != nil {
-			break
-		}
-	}
-	if err == nil {
-		err = w.Flush()
+	if _, err = tmp.Write(buf.Bytes()); err == nil {
+		err = tmp.Sync()
 	}
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
@@ -720,6 +734,8 @@ func (p *Prober) compact() error {
 		}
 		return err
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	// 旧句柄指向被替换掉的 inode，继续写会丢数据，必须换成新文件。
 	if p.file != nil {
 		if err := p.file.Close(); err != nil {
