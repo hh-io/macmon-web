@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,6 +23,8 @@ const (
 	// 帧数上限按间隔算出来，这里只防 -interval 极小时内存失控：每帧约 3 KB，3000 帧约 9 MB，
 	// 对应 100ms 间隔下的完整 5 分钟。
 	maxHistoryFramesCap = 3000
+	// 与前端 GAP_SECONDS 对应：新帧的 timestamp 比缓冲末尾早出这么多，视为系统时钟被往回调。
+	clockJumpBack = 3 * time.Second
 )
 
 type event struct {
@@ -54,6 +57,9 @@ type Sampler struct {
 	lastErr   []byte
 	stop      context.CancelFunc
 	idleTimer *time.Timer
+	// 历史帧建不出来时只记一次日志：原因通常是 macmon 输出格式变了，会每帧都出错。
+	// 停止后旧一轮的 runOnce 可能和新一轮并发跑，所以用原子量。
+	frameWarned atomic.Bool
 }
 
 func NewSampler(bin string, interval, idle time.Duration) *Sampler {
@@ -188,6 +194,14 @@ func (s *Sampler) broadcast(ctx context.Context, e event) {
 			now := time.Now()
 			f := *e.frame
 			f.at = now
+			if f.ts.IsZero() {
+				f.ts = now
+			}
+			// 时钟回拨后，缓冲里旧帧的 ts 反而更晚，回放时会先画出一段「未来」的曲线，再被前端当成回拨清掉。
+			if n := len(s.ring); n > 0 && f.ts.Before(s.ring[n-1].ts.Add(-clockJumpBack)) {
+				clear(s.ring)
+				s.ring = s.ring[:0]
+			}
 			s.ring = append(s.ring, f)
 			s.pruneRingLocked(now)
 		}
@@ -267,9 +281,9 @@ func (s *Sampler) runOnce(ctx context.Context) error {
 		}
 		data := bytes.Clone(line)
 		frame, err := historyFrame(data)
-		if err != nil {
+		if err != nil && s.frameWarned.CompareAndSwap(false, true) {
 			// 只影响回放，实时帧照常推送。
-			slog.Warn("build history frame", "err", err)
+			slog.Warn("build history frame, further errors suppressed", "err", err)
 		}
 		s.broadcast(ctx, event{name: "metrics", data: data, frame: frame})
 	}
@@ -296,20 +310,30 @@ func (s *Sampler) runOnce(ctx context.Context) error {
 	return err
 }
 
-// historyFrame 取出帧里的时间戳并去掉 soc，供历史缓冲保存。
+// historyFrame 去掉 soc 并取出帧里的时间戳，供历史缓冲保存。
+// 时间戳缺失、为 null 或格式不认时仍返回帧（ts 为零值，broadcast 改用收帧时间），连同错误一起返回：回放不能因此失效。
 func historyFrame(data []byte) (*sampleFrame, error) {
 	var obj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &obj); err != nil {
 		return nil, err
 	}
-	var ts time.Time
-	if err := json.Unmarshal(obj["timestamp"], &ts); err != nil {
-		return nil, fmt.Errorf("timestamp: %w", err)
-	}
+	raw := obj["timestamp"]
 	delete(obj, "soc")
 	b, err := json.Marshal(obj)
 	if err != nil {
 		return nil, err
 	}
-	return &sampleFrame{ts: ts, data: b}, nil
+	f := &sampleFrame{data: b}
+	if len(raw) == 0 {
+		return f, errors.New("missing timestamp")
+	}
+	if err := json.Unmarshal(raw, &f.ts); err != nil {
+		f.ts = time.Time{}
+		return f, fmt.Errorf("timestamp: %w", err)
+	}
+	if f.ts.IsZero() {
+		// JSON null 解码不报错，只留下零值。
+		return f, errors.New("null timestamp")
+	}
+	return f, nil
 }

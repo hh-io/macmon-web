@@ -349,12 +349,14 @@ func computeFSETag(root fs.FS) string {
 }
 
 func withStaticETag(next http.Handler, etag string) http.Handler {
-	if etag == "" {
-		return next
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("ETag", etag)
+		// 没有 ETag 时也要 no-cache：embed.FS 不发 Last-Modified，否则浏览器可能按启发式直接复用旧资源。
 		w.Header().Set("Cache-Control", "no-cache")
+		if etag == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("ETag", etag)
 		if etagMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return

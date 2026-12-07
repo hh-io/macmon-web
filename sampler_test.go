@@ -105,3 +105,35 @@ func TestHistoryFrameCap(t *testing.T) {
 		t.Errorf("1ms interval: maxFrames = %d, want cap %d", n, maxHistoryFramesCap)
 	}
 }
+
+func TestHistoryFrameBadTimestamp(t *testing.T) {
+	s := NewSampler("unused", time.Second, time.Minute)
+	for _, data := range []string{`{"cpu_active_ratio":0.1}`, `{"timestamp":null}`, `{"timestamp":"2026-01-01 00:00:00"}`} {
+		f, err := historyFrame([]byte(data))
+		if err == nil || f == nil {
+			t.Fatalf("historyFrame(%s): frame=%v err=%v, want frame with error", data, f, err)
+		}
+		s.broadcast(context.Background(), event{name: "metrics", data: []byte(data), frame: f})
+	}
+	// 时间戳不可用的帧按收帧时间入缓冲，全量回放里不能缺。
+	if n := len(s.History(time.Time{})); n != 3 {
+		t.Fatalf("history = %d frames, want 3", n)
+	}
+}
+
+func TestHistoryClockJumpBack(t *testing.T) {
+	s := NewSampler("unused", time.Second, time.Minute)
+	ctx := context.Background()
+	for _, ts := range []string{"2026-01-01T10:00:00Z", "2026-01-01T10:00:01Z", "2026-01-01T09:00:00Z"} {
+		data := []byte(`{"timestamp":"` + ts + `"}`)
+		f, err := historyFrame(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.broadcast(ctx, event{name: "metrics", data: data, frame: f})
+	}
+	hist := s.History(time.Time{})
+	if len(hist) != 1 || !strings.Contains(string(hist[0]), "09:00:00") {
+		t.Fatalf("after clock jump back history = %s, want only the 09:00 frame", hist)
+	}
+}

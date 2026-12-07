@@ -128,6 +128,9 @@ func TestStaticETagWalkError(t *testing.T) {
 	if rec.Header().Get("ETag") != "" {
 		t.Fatalf("should not send etag when it is empty, got %q", rec.Header().Get("ETag"))
 	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+		t.Fatalf("Cache-Control = %q, want no-cache even without etag", cc)
+	}
 }
 
 // brokenFS 能列目录，但打开任何文件都失败。不嵌入 MapFS：否则 fs.ReadFile 会走 MapFS 自己的 ReadFile 绕过 Open。
