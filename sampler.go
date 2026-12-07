@@ -16,8 +16,19 @@ import (
 	"time"
 )
 
+const (
+	// 与前端 HISTORY_SECONDS 保持一致：只保留最近 5 分钟帧，供刷新页面或新开标签页立刻恢复曲线。
+	historyWindow    = 5 * time.Minute
+	maxHistoryFrames = 600
+)
+
 type event struct {
 	name string
+	data []byte
+}
+
+type sampleFrame struct {
+	at   time.Time
 	data []byte
 }
 
@@ -31,6 +42,7 @@ type Sampler struct {
 	mu        sync.Mutex
 	wg        sync.WaitGroup
 	subs      map[chan event]struct{}
+	ring      []sampleFrame
 	latest    []byte
 	lastErr   []byte
 	stop      context.CancelFunc
@@ -117,6 +129,36 @@ func (s *Sampler) Shutdown() {
 	s.wg.Wait()
 }
 
+// History 返回最近 historyWindow 内缓存的原始 JSON 帧，供新连上的 SSE 客户端回放曲线。
+// 返回的数据不会替代实时帧：前端仅用它填充历史曲线，当前数值仍等待真正的实时 metrics 事件。
+func (s *Sampler) History() []json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pruneRingLocked(time.Now())
+	if len(s.ring) == 0 {
+		return nil
+	}
+	out := make([]json.RawMessage, len(s.ring))
+	for i, f := range s.ring {
+		out[i] = json.RawMessage(f.data)
+	}
+	return out
+}
+
+func (s *Sampler) pruneRingLocked(now time.Time) {
+	cutoff := now.Add(-historyWindow)
+	drop := 0
+	for drop < len(s.ring) && (s.ring[drop].at.Before(cutoff) || len(s.ring)-drop > maxHistoryFrames) {
+		drop++
+	}
+	if drop == 0 {
+		return
+	}
+	copy(s.ring, s.ring[drop:])
+	clear(s.ring[len(s.ring)-drop:])
+	s.ring = s.ring[:len(s.ring)-drop]
+}
+
 // broadcast 在锁内检查 ctx：stop() 也在锁内调用，因此已停止的旧一轮采样不会再写入数据。
 func (s *Sampler) broadcast(ctx context.Context, e event) {
 	s.mu.Lock()
@@ -126,8 +168,11 @@ func (s *Sampler) broadcast(ctx context.Context, e event) {
 	}
 	switch e.name {
 	case "metrics":
+		now := time.Now()
 		s.latest = e.data
 		s.lastErr = nil
+		s.ring = append(s.ring, sampleFrame{at: now, data: e.data})
+		s.pruneRingLocked(now)
 	case "status":
 		s.lastErr = e.data
 	}

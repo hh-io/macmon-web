@@ -146,6 +146,13 @@ func streamHandler(s *Sampler) http.HandlerFunc {
 		if _, err := fmt.Fprint(w, "retry: 3000\n\n"); err != nil {
 			return
 		}
+		if hist := s.History(); len(hist) > 0 {
+			if payload, err := json.Marshal(hist); err != nil {
+				slog.Warn("marshal sampler history", "err", err)
+			} else if _, err := fmt.Fprintf(w, "event: history\ndata: %s\n\n", payload); err != nil {
+				return
+			}
+		}
 		flusher.Flush()
 
 		heartbeat := time.NewTicker(15 * time.Second)

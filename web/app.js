@@ -306,6 +306,7 @@ function pushCorePoint(key, v, paths) {
 function updateCorePaths(m) {
   // 迷你图没有断点表示法，断档（页面隐藏、断线）后直接重新开始，避免把相隔很久的两段画成相邻点。
   const t = Date.parse(m.timestamp) / 1000;
+  if (coreLastT != null && t <= coreLastT) return null;
   if (coreLastT != null && t - coreLastT > GAP_SECONDS) coreHist.clear();
   coreLastT = t;
   const paths = {};
@@ -319,6 +320,8 @@ function updateCorePaths(m) {
 function pushHistory(m) {
   const t = Date.parse(m.timestamp) / 1000;
   const last = hist.t[hist.t.length - 1];
+  // 回放历史与实时帧衔接或重连时可能收到重复时间戳，跳过避免时间轴回退。
+  if (last != null && t <= last) return false;
   if (last != null && t - last > GAP_SECONDS) {
     for (const k in hist) hist[k].push(k === "t" ? last + 0.001 : null);
   }
@@ -337,6 +340,7 @@ function pushHistory(m) {
   while (hist.t.length > 1 && (hist.t[0] < t - HISTORY_SECONDS || hist.cpu[0] == null)) {
     for (const k in hist) hist[k].shift();
   }
+  return true;
 }
 
 function cssVar(name) {
@@ -494,6 +498,7 @@ function kpiWindowStats() {
     let first = null;
     let firstT = null;
     let last = null;
+    let lastT = null;
     for (let i = 0; i < v.length; i++) {
       if (v[i] == null) continue;
       if (peak == null || v[i] > peak) peak = v[i];
@@ -504,8 +509,9 @@ function kpiWindowStats() {
         firstT = hist.t[i];
       }
       last = v[i];
+      lastT = hist.t[i];
     }
-    out[k] = n ? { peak, avg: sum / n, delta: last - first, span: hist.t[hist.t.length - 1] - firstT } : null;
+    out[k] = n ? { peak, avg: sum / n, delta: last - first, span: lastT - firstT } : null;
   }
   return out;
 }
@@ -1361,6 +1367,15 @@ document.addEventListener("alpine:init", () => {
         if (es) return;
         this.status = "connecting";
         es = new EventSource("api/stream");
+        es.addEventListener("history", (e) => {
+          let frames;
+          try {
+            frames = JSON.parse(e.data);
+          } catch {
+            return;
+          }
+          if (Array.isArray(frames) && frames.length) this.onHistory(frames);
+        });
         es.addEventListener("metrics", (e) => {
           let data;
           try {
@@ -1653,18 +1668,37 @@ document.addEventListener("alpine:init", () => {
         return lat.t.length === 0;
       },
 
+      onHistory(frames) {
+        let paths = null;
+        let changed = false;
+        for (const frame of frames) {
+          if (frame?.soc && !this.soc) this.soc = frame.soc;
+          if (pushHistory(frame)) changed = true;
+          const p = updateCorePaths(frame);
+          if (p) paths = p;
+        }
+        if (paths) this.corePaths = paths;
+        if (changed) {
+          this.ioStats = ioWindowStats();
+          this.kpiStats = kpiWindowStats();
+          refreshCharts();
+        }
+      },
+
       onMetrics(data) {
         const { soc, ...rest } = data;
         if (soc && !this.soc) this.soc = soc;
         this.multiDie = rest.cpu_tiers?.some((t) => t.cores.some((c) => c.die_id > 0)) ?? false;
         this.m = rest;
-        this.corePaths = updateCorePaths(rest);
+        const paths = updateCorePaths(rest);
+        if (paths) this.corePaths = paths;
         this.status = "live";
         this.error = "";
-        pushHistory(rest);
-        this.ioStats = ioWindowStats();
-        this.kpiStats = kpiWindowStats();
-        refreshCharts();
+        if (pushHistory(rest)) {
+          this.ioStats = ioWindowStats();
+          this.kpiStats = kpiWindowStats();
+          refreshCharts();
+        }
       },
 
       clamp01: (v) => Math.min(1, Math.max(0, v || 0)),

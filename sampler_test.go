@@ -34,7 +34,10 @@ func TestSamplerLifecycle(t *testing.T) {
 		t.Fatal("timeout waiting for first metrics frame")
 	}
 
-	// 新订阅者应立刻拿到 latest 缓存帧
+	// 新订阅者应立刻拿到 latest 缓存帧，且 History 里已有缓存帧
+	if hist := s.History(); len(hist) == 0 {
+		t.Fatal("expected non-empty history buffer after metrics received")
+	}
 	ch2, unsub2 := s.Subscribe()
 	select {
 	case ev := <-ch2:
