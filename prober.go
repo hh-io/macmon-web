@@ -203,7 +203,10 @@ func floatPtr(v float64) *float64 {
 
 // probeMeta 只存内存里的最新运行态（不落盘）：用来排查域名是否切换了入口 IP，以及看清图上丢包对应的具体错误。
 type probeMeta struct {
-	ip        string
+	ip string
+	// pool 是上一轮解析出的全部候选地址：多 A 记录的域名每次返回的顺序常会轮换，
+	// 新选中的 IP 仍在上一轮候选里就不算切换入口，免得每轮记一条日志。
+	pool      []netip.Addr
 	lastErr   string
 	lastErrAt int64
 }
@@ -369,7 +372,7 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 	}
 
 	c := probeCycle{T: time.Now().Unix(), R: make(map[string]probeResult, len(p.targets))}
-	ips := make(map[string]string, len(p.targets))
+	ips := make(map[string][]netip.Addr, len(p.targets))
 	errs := make(map[string]error, len(p.targets))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -378,7 +381,7 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 		go func() {
 			defer wg.Done()
 			var r probeResult
-			var ip string
+			var ip []netip.Addr
 			var err error
 			if t.Mode == modeDirect && link == nil {
 				r, err = probeResult{Lost: probeCount, N: probeCount}, linkErr
@@ -394,26 +397,36 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 	}
 	wg.Wait()
 	if ctx.Err() == nil {
-		p.updateMeta(c.T, ips, errs)
+		for _, ch := range p.updateMeta(c.T, ips, errs) {
+			if ch.prev == "" {
+				slog.Info("probe target resolved", "target", ch.id, "ip", ch.curr)
+			} else {
+				slog.Info("probe target ip changed", "target", ch.id, "from", ch.prev, "to", ch.curr)
+			}
+		}
 		p.logTransitions(c, errs)
 	}
 	return c
 }
 
-// updateMeta 更新内存中的最新解析 IP 与最近失败原因；仅在域名解析 IP 首次出现或变更时记日志。
-func (p *Prober) updateMeta(ts int64, ips map[string]string, errs map[string]error) {
-	type ipChange struct {
-		id, prev, curr string
-	}
+type ipChange struct {
+	id, prev, curr string
+}
+
+// updateMeta 更新内存中的最新解析 IP 与最近失败原因，返回需要记日志的入口 IP 变化（首次解析，或新 IP 不在上一轮候选里）。
+// ips 里每个目标的第一个地址是本轮实际探测的 IP，其余是同一次解析的其他候选。
+func (p *Prober) updateMeta(ts int64, ips map[string][]netip.Addr, errs map[string]error) []ipChange {
 	var changes []ipChange
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	for _, t := range p.targets {
 		m := p.meta[t.ID]
-		if ip := ips[t.ID]; ip != "" && !isIPHost(t.Host) {
-			if m.ip != ip {
+		if pool := ips[t.ID]; len(pool) > 0 && !isIPHost(t.Host) {
+			ip := pool[0].String()
+			if m.ip == "" || !slices.Contains(m.pool, pool[0]) {
 				changes = append(changes, ipChange{id: t.ID, prev: m.ip, curr: ip})
-				m.ip = ip
 			}
+			m.ip, m.pool = ip, pool
 		}
 		if err := errs[t.ID]; err != nil {
 			m.lastErr = err.Error()
@@ -421,14 +434,7 @@ func (p *Prober) updateMeta(ts int64, ips map[string]string, errs map[string]err
 		}
 		p.meta[t.ID] = m
 	}
-	p.mu.Unlock()
-	for _, ch := range changes {
-		if ch.prev == "" {
-			slog.Info("probe target resolved", "target", ch.id, "ip", ch.curr)
-		} else {
-			slog.Info("probe target ip changed", "target", ch.id, "from", ch.prev, "to", ch.curr)
-		}
-	}
+	return changes
 }
 
 func isIPHost(host string) bool {
@@ -453,22 +459,22 @@ func (p *Prober) logTransitions(c probeCycle, errs map[string]error) {
 }
 
 // probeOne 的 error 是最后一次失败的原因，供日志与界面悬停提示使用；结果里的丢包数才是数据。
-func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, string, error) {
+// 返回的地址列表第一个是实际探测的 IP，其余是同一次解析的其他候选。
+func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, []netip.Addr, error) {
 	r := probeResult{N: probeCount}
 	// 每轮先解析一次再连 IP：否则 DNS 耗时会混进延迟里，而且每次连接都可能落到不同的 IP。
-	var addr netip.Addr
+	var ip []netip.Addr
 	var err error
 	if t.Mode == modeDirect {
-		addr, err = resolve(ctx, link.resolver(), "ip4", t.Host)
+		ip, err = resolve(ctx, link.resolver(), "ip4", t.Host)
 	} else {
-		addr, err = resolve(ctx, net.DefaultResolver, "ip", t.Host)
+		ip, err = resolve(ctx, net.DefaultResolver, "ip", t.Host)
 	}
 	if err != nil {
 		r.Lost = probeCount
-		return r, "", fmt.Errorf("resolve: %w", err)
+		return r, nil, fmt.Errorf("resolve: %w", err)
 	}
-	ip := addr.String()
-	dst := net.JoinHostPort(ip, t.Port)
+	dst := net.JoinHostPort(ip[0].String(), t.Port)
 	var rtts []float64
 	var lastErr error
 	for i := range probeCount {
@@ -532,26 +538,31 @@ func tlsOnce(ctx context.Context, dst, serverName string) (time.Duration, error)
 	return rtt, nil
 }
 
-func resolve(ctx context.Context, res *net.Resolver, network, host string) (netip.Addr, error) {
+// resolve 返回的地址只含一个地址族，第一个是要连的地址。
+func resolve(ctx context.Context, res *net.Resolver, network, host string) ([]netip.Addr, error) {
 	if a, err := netip.ParseAddr(host); err == nil {
-		return a.Unmap(), nil
+		return []netip.Addr{a.Unmap()}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
 	addrs, err := res.LookupNetIP(ctx, network, host)
 	if err != nil {
-		return netip.Addr{}, err
+		return nil, err
 	}
 	if len(addrs) == 0 {
-		return netip.Addr{}, fmt.Errorf("no address for %s", host)
+		return nil, fmt.Errorf("no address for %s", host)
 	}
 	// 优先 IPv4：不少家庭网络 IPv6 路由质量差或不通，混用会让曲线在两条路径间跳。
+	var v4 []netip.Addr
 	for _, a := range addrs {
 		if a.Unmap().Is4() {
-			return a.Unmap(), nil
+			v4 = append(v4, a.Unmap())
 		}
 	}
-	return addrs[0], nil
+	if len(v4) > 0 {
+		return v4, nil
+	}
+	return addrs, nil
 }
 
 // physLink 是绕过 TUN 用的物理网卡及其 DNS。direct 模式只支持 IPv4（IP_BOUND_IF）。

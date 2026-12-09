@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"math"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -197,16 +198,39 @@ func TestProberMetaAndSnapshot(t *testing.T) {
 	t1 := now.Add(-2 * time.Minute).Unix()
 	t2 := now.Add(-time.Minute).Unix()
 
-	// 第一轮：域名解析成功但有一次失败；纯 IP 目标不应重复记录 ip 字段
-	p.updateMeta(t1,
-		map[string]string{"192.168.1.1:80": "192.168.1.1", "example.com:443": "1.2.3.4"},
+	addrs := func(ss ...string) []netip.Addr {
+		var out []netip.Addr
+		for _, s := range ss {
+			out = append(out, netip.MustParseAddr(s))
+		}
+		return out
+	}
+	gwIP := addrs("192.168.1.1")
+
+	// 第一轮：域名解析成功但有一次失败；纯 IP 目标不应记录 ip 字段，首次解析要记日志
+	ch := p.updateMeta(t1,
+		map[string][]netip.Addr{"192.168.1.1:80": gwIP, "example.com:443": addrs("1.2.3.4", "1.2.3.5")},
 		map[string]error{"example.com:443": errors.New("i/o timeout")},
 	)
-	// 第二轮：域名切换了 IP 且本轮无错误，应更新 IP 同时保留上一轮的最近失败信息
-	p.updateMeta(t2,
-		map[string]string{"192.168.1.1:80": "192.168.1.1", "example.com:443": "5.6.7.8"},
+	if len(ch) != 1 || ch[0] != (ipChange{id: "example.com:443", curr: "1.2.3.4"}) {
+		t.Fatalf("round 1 changes = %+v", ch)
+	}
+	// 第二轮：多 A 记录顺序轮换，选中的 IP 仍在上一轮候选里，更新显示但不算切换
+	ch = p.updateMeta(t1+1,
+		map[string][]netip.Addr{"192.168.1.1:80": gwIP, "example.com:443": addrs("1.2.3.5", "1.2.3.4")},
 		map[string]error{},
 	)
+	if len(ch) != 0 {
+		t.Fatalf("round 2 changes = %+v, want none", ch)
+	}
+	// 第三轮：域名切到候选之外的 IP 且本轮无错误，应记一次切换，同时保留之前的最近失败信息
+	ch = p.updateMeta(t2,
+		map[string][]netip.Addr{"192.168.1.1:80": gwIP, "example.com:443": addrs("5.6.7.8")},
+		map[string]error{},
+	)
+	if len(ch) != 1 || ch[0] != (ipChange{id: "example.com:443", prev: "1.2.3.5", curr: "5.6.7.8"}) {
+		t.Fatalf("round 3 changes = %+v", ch)
+	}
 
 	resp := p.Snapshot(now.Add(-time.Hour), now)
 	if len(resp.Series) != 2 {
