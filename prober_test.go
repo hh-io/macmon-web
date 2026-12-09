@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -179,5 +180,43 @@ func TestProberLoadAndCompact(t *testing.T) {
 	}
 	if len(p2.hist.t) != 1 || p2.hist.cols["a"].p50[0] != 5.5 {
 		t.Fatalf("reloaded mismatch: t=%v", p2.hist.t)
+	}
+}
+
+func TestProberMetaAndSnapshot(t *testing.T) {
+	targets, err := parseProbeTargets("网关=192.168.1.1:80,节点=example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewProber(targets, time.Minute, time.Hour, filepath.Join(t.TempDir(), "latency.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	t1 := now.Add(-2 * time.Minute).Unix()
+	t2 := now.Add(-time.Minute).Unix()
+
+	// 第一轮：域名解析成功但有一次失败；纯 IP 目标不应重复记录 ip 字段
+	p.updateMeta(t1,
+		map[string]string{"192.168.1.1:80": "192.168.1.1", "example.com:443": "1.2.3.4"},
+		map[string]error{"example.com:443": errors.New("i/o timeout")},
+	)
+	// 第二轮：域名切换了 IP 且本轮无错误，应更新 IP 同时保留上一轮的最近失败信息
+	p.updateMeta(t2,
+		map[string]string{"192.168.1.1:80": "192.168.1.1", "example.com:443": "5.6.7.8"},
+		map[string]error{},
+	)
+
+	resp := p.Snapshot(now.Add(-time.Hour), now)
+	if len(resp.Series) != 2 {
+		t.Fatalf("series len = %d, want 2", len(resp.Series))
+	}
+	gw, dom := resp.Series[0], resp.Series[1]
+	if gw.IP != "" || gw.LastErr != "" || gw.LastErrAt != 0 {
+		t.Fatalf("unexpected gw meta: ip=%q err=%q at=%d", gw.IP, gw.LastErr, gw.LastErrAt)
+	}
+	if dom.IP != "5.6.7.8" || dom.LastErr != "i/o timeout" || dom.LastErrAt != t1 {
+		t.Fatalf("unexpected domain meta: ip=%q err=%q at=%d (want ip=5.6.7.8 err='i/o timeout' at=%d)", dom.IP, dom.LastErr, dom.LastErrAt, t1)
 	}
 }

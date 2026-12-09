@@ -110,6 +110,8 @@ const I18N = {
     "lat.directTip": "绕过代理，直接测 TCP 握手",
     "lat.directErrTip": (err) => `无可用物理网卡：${err}`,
     "lat.tlsTip": "经系统路由（含代理），测 TLS 握手",
+    "lat.resolvedIP": (ip) => `解析 IP：${ip}`,
+    "lat.lastErr": (time, err) => `最近失败 (${time})：${err}`,
     "lat.s.ok": "正常",
     "lat.s.warn": "不稳",
     "lat.s.down": "中断",
@@ -201,6 +203,8 @@ const I18N = {
     "lat.directTip": "TCP handshake, bypassing proxies",
     "lat.directErrTip": (err) => `No physical link: ${err}`,
     "lat.tlsTip": "TLS handshake via system routing (incl. proxies)",
+    "lat.resolvedIP": (ip) => `Resolved IP: ${ip}`,
+    "lat.lastErr": (time, err) => `Last error (${time}): ${err}`,
     "lat.s.ok": "OK",
     "lat.s.warn": "Unstable",
     "lat.s.down": "Down",
@@ -763,6 +767,9 @@ function setLatency(resp) {
     id: s.id,
     name: s.name,
     mode: s.mode,
+    ip: s.ip || "",
+    lastErr: s.lastErr || "",
+    lastErrAt: s.lastErrAt || 0,
     stats: s.stats,
     p50: [],
     min: [],
@@ -1759,17 +1766,22 @@ document.addEventListener("alpine:init", () => {
           const state = h != null ? (lost == null ? null : lossState(lost, s.n[h])) : sum.lastState;
           const modeLabel = s.mode === "direct" && lat.physIface ? `${this.t("lat.direct")} (${lat.physIface})` : this.t(`lat.${s.mode}`);
           const modeTip = s.mode === "direct" && lat.physErr ? this.t("lat.directErrTip", lat.physErr) : this.t(`lat.${s.mode}Tip`);
+          const addr = s.id.replace(/^tls:/, "");
+          const addrTip = s.ip ? `${addr} · ${this.t("lat.resolvedIP", s.ip)}` : null;
+          const stateTip = s.lastErr ? this.t("lat.lastErr", s.lastErrAt ? fmtMdHm(s.lastErrAt) : "—", s.lastErr) : null;
           return {
             id: s.id,
             name: s.name,
             mode: s.mode,
             modeLabel,
             modeTip,
-            addr: s.id.replace(/^tls:/, ""),
+            addr,
+            addrTip,
             color: LAT_COLORS[i % LAT_COLORS.length],
             value: h != null ? s.p50[h] : sum.last,
             state,
             stateColor: state && LAT_STATE_COLOR[state],
+            stateTip,
             stats: [
               [this.t("lat.avg"), ms(sum.avg), "ms"],
               [this.t("lat.p95"), ms(sum.p95), "ms"],

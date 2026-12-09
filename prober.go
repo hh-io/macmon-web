@@ -201,6 +201,13 @@ func floatPtr(v float64) *float64 {
 	return &v
 }
 
+// probeMeta 只存内存里的最新运行态（不落盘）：用来排查域名是否切换了入口 IP，以及看清图上丢包对应的具体错误。
+type probeMeta struct {
+	ip        string
+	lastErr   string
+	lastErrAt int64
+}
+
 // Prober 在后台定时对目标做 TCP connect 计时，不依赖页面是否打开，历史以 JSON Lines 追加落盘。
 type Prober struct {
 	targets  []probeTarget
@@ -213,6 +220,7 @@ type Prober struct {
 	file      *os.File
 	physIface string
 	physErr   string
+	meta      map[string]probeMeta
 
 	// 以下只在 Run 协程里读写。物理链路和目标的状态每轮都会更新，只在变化时记日志，免得每分钟刷一条。
 	lastLink string
@@ -272,7 +280,14 @@ func NewProber(targets []probeTarget, interval, keep time.Duration, path string)
 	if keep < interval {
 		return nil, fmt.Errorf("probe keep %s is shorter than probe interval %s", keep, interval)
 	}
-	return &Prober{targets: targets, interval: interval, keep: keep, path: path, down: map[string]bool{}}, nil
+	return &Prober{
+		targets:  targets,
+		interval: interval,
+		keep:     keep,
+		path:     path,
+		meta:     map[string]probeMeta{},
+		down:     map[string]bool{},
+	}, nil
 }
 
 // Run 阻塞直到 ctx 结束。落盘失败只记日志并退化为纯内存，不影响探测本身。
@@ -354,6 +369,7 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 	}
 
 	c := probeCycle{T: time.Now().Unix(), R: make(map[string]probeResult, len(p.targets))}
+	ips := make(map[string]string, len(p.targets))
 	errs := make(map[string]error, len(p.targets))
 	var mu sync.Mutex
 	var wg sync.WaitGroup
@@ -362,23 +378,62 @@ func (p *Prober) probeAll(ctx context.Context) probeCycle {
 		go func() {
 			defer wg.Done()
 			var r probeResult
+			var ip string
 			var err error
 			if t.Mode == modeDirect && link == nil {
 				r, err = probeResult{Lost: probeCount, N: probeCount}, linkErr
 			} else {
-				r, err = probeOne(ctx, t, link)
+				r, ip, err = probeOne(ctx, t, link)
 			}
 			mu.Lock()
 			c.R[t.ID] = r
+			ips[t.ID] = ip
 			errs[t.ID] = err
 			mu.Unlock()
 		}()
 	}
 	wg.Wait()
 	if ctx.Err() == nil {
+		p.updateMeta(c.T, ips, errs)
 		p.logTransitions(c, errs)
 	}
 	return c
+}
+
+// updateMeta 更新内存中的最新解析 IP 与最近失败原因；仅在域名解析 IP 首次出现或变更时记日志。
+func (p *Prober) updateMeta(ts int64, ips map[string]string, errs map[string]error) {
+	type ipChange struct {
+		id, prev, curr string
+	}
+	var changes []ipChange
+	p.mu.Lock()
+	for _, t := range p.targets {
+		m := p.meta[t.ID]
+		if ip := ips[t.ID]; ip != "" && !isIPHost(t.Host) {
+			if m.ip != ip {
+				changes = append(changes, ipChange{id: t.ID, prev: m.ip, curr: ip})
+				m.ip = ip
+			}
+		}
+		if err := errs[t.ID]; err != nil {
+			m.lastErr = err.Error()
+			m.lastErrAt = ts
+		}
+		p.meta[t.ID] = m
+	}
+	p.mu.Unlock()
+	for _, ch := range changes {
+		if ch.prev == "" {
+			slog.Info("probe target resolved", "target", ch.id, "ip", ch.curr)
+		} else {
+			slog.Info("probe target ip changed", "target", ch.id, "from", ch.prev, "to", ch.curr)
+		}
+	}
+}
+
+func isIPHost(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return err == nil
 }
 
 // logTransitions 只在目标"全部失败"和"恢复"之间切换时记日志：图上只看得到丢包，看不到原因。
@@ -397,8 +452,8 @@ func (p *Prober) logTransitions(c probeCycle, errs map[string]error) {
 	}
 }
 
-// probeOne 的 error 是最后一次失败的原因，仅供日志使用；结果里的丢包数才是数据。
-func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, error) {
+// probeOne 的 error 是最后一次失败的原因，供日志与界面悬停提示使用；结果里的丢包数才是数据。
+func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, string, error) {
 	r := probeResult{N: probeCount}
 	// 每轮先解析一次再连 IP：否则 DNS 耗时会混进延迟里，而且每次连接都可能落到不同的 IP。
 	var addr netip.Addr
@@ -410,9 +465,10 @@ func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, 
 	}
 	if err != nil {
 		r.Lost = probeCount
-		return r, fmt.Errorf("resolve: %w", err)
+		return r, "", fmt.Errorf("resolve: %w", err)
 	}
-	dst := net.JoinHostPort(addr.String(), t.Port)
+	ip := addr.String()
+	dst := net.JoinHostPort(ip, t.Port)
 	var rtts []float64
 	var lastErr error
 	for i := range probeCount {
@@ -420,7 +476,7 @@ func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, 
 			select {
 			case <-ctx.Done():
 				r.Lost += probeCount - i
-				return finish(r, rtts), ctx.Err()
+				return finish(r, rtts), ip, ctx.Err()
 			case <-time.After(probeGap):
 			}
 		}
@@ -437,7 +493,7 @@ func probeOne(ctx context.Context, t probeTarget, link *physLink) (probeResult, 
 		}
 		rtts = append(rtts, float64(rtt.Microseconds())/1000)
 	}
-	return finish(r, rtts), lastErr
+	return finish(r, rtts), ip, lastErr
 }
 
 func dialOnce(ctx context.Context, d *net.Dialer, dst string) (time.Duration, error) {
@@ -829,15 +885,18 @@ type latencyStats struct {
 // latencySeries 每个点：P50 是窗口内各轮中位数的中位数，Min/Max 是最小/最大值，Lost / N 是丢包数和总探测次数。
 // 不聚合时 N 就是每轮的次数；某个点该目标没有数据（目标后加的、那段时间没测）时五项都是 null。
 type latencySeries struct {
-	ID    string       `json:"id"`
-	Name  string       `json:"name"`
-	Mode  string       `json:"mode"`
-	P50   []*float64   `json:"p50"`
-	Min   []*float64   `json:"min"`
-	Max   []*float64   `json:"max"`
-	Lost  []*int       `json:"lost"`
-	N     []*int       `json:"n"`
-	Stats latencyStats `json:"stats"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	Mode      string       `json:"mode"`
+	IP        string       `json:"ip,omitempty"`
+	LastErr   string       `json:"lastErr,omitempty"`
+	LastErrAt int64        `json:"lastErrAt,omitempty"`
+	P50       []*float64   `json:"p50"`
+	Min       []*float64   `json:"min"`
+	Max       []*float64   `json:"max"`
+	Lost      []*int       `json:"lost"`
+	N         []*int       `json:"n"`
+	Stats     latencyStats `json:"stats"`
 }
 
 type latencyResponse struct {
@@ -898,6 +957,11 @@ func (p *Prober) Snapshot(from, to time.Time) latencyResponse {
 	for si, t := range p.targets {
 		cols[si] = h.cols[t.ID].view(lo, hi)
 		resp.Series[si].Stats = seriesStats(ts, cols[si], p.interval)
+		if m, ok := p.meta[t.ID]; ok {
+			resp.Series[si].IP = m.ip
+			resp.Series[si].LastErr = m.lastErr
+			resp.Series[si].LastErrAt = m.lastErrAt
+		}
 	}
 	if step == p.interval {
 		appendRaw(&resp, ts, cols)

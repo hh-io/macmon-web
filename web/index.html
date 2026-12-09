@@ -383,12 +383,12 @@
                       <i class="lat-swatch"></i>
                       <span class="truncate text-sm font-medium text-fg" x-text="row.name"></span>
                     </div>
-                    <span class="lat-pill" :style="row.stateColor && `--s: var(--${row.stateColor})`" :class="!row.state && 'is-none'">
+                    <span class="lat-pill" :style="row.stateColor && `--s: var(--${row.stateColor})`" :class="!row.state && 'is-none'" :title="row.stateTip">
                       <i></i><span x-text="t(`lat.s.${row.state ?? 'none'}`)"></span>
                     </span>
                   </div>
                   <div class="num mt-1 truncate text-[11px] text-faint">
-                    <span :title="row.modeTip" x-text="row.modeLabel"></span> · <span x-text="row.addr"></span>
+                    <span :title="row.modeTip" x-text="row.modeLabel"></span> · <span :title="row.addrTip" x-text="row.addr"></span>
                   </div>
                   <div class="mt-2 flex items-baseline gap-1">
                     <template x-if="row.value != null || row.state !== 'down'">
